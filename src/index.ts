@@ -111,6 +111,8 @@ export {
 } from "./core/api/client.js";
 export { YellowCardApiError } from "./core/api/errors.js";
 export type {
+  CallbackConfig,
+  CallbackConfigInput,
   CustodyTransaction,
   FiatTransaction,
   ListTransactionsParams,
@@ -129,3 +131,18 @@ export {
   type RecoveredEvent,
   Reconciler,
 } from "./core/reconcile/reconciler.js";
+
+// FR-7: travel-rule callback
+export {
+  API_KEY_HEADER,
+  TRAVEL_RULE_TIMEOUT_MS,
+  type IncomingCallback,
+  type TravelRuleCallbackOptions,
+  type TravelRuleErrorCode,
+  type TravelRuleOriginator,
+  type TravelRuleRejectCode,
+  type TravelRuleResult,
+  type VaultOwnerResolver,
+  TravelRuleCallback,
+} from "./core/travelrule/callback.js";
+export { toIsoAlpha2 } from "./core/travelrule/countries.js";

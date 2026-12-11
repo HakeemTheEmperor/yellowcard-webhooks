@@ -7,4 +7,4 @@ export {
   YELLOWCARD_MODULE_OPTIONS,
   YellowCardWebhookModule,
 } from "./adapters/http/nestjs.js";
-export type { NodeLikeRequest, WebhookReceiverLike } from "./adapters/http/shared.js";
+export type { NodeLikeRequest, TravelRuleCallbackLike, WebhookReceiverLike } from "./adapters/http/shared.js";

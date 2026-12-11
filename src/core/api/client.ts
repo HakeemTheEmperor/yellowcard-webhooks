@@ -8,6 +8,8 @@ import {
 } from "../process/transactions.js";
 import { YellowCardApiError } from "./errors.js";
 import type {
+  CallbackConfig,
+  CallbackConfigInput,
   CustodyTransaction,
   FiatTransaction,
   ListTransactionsParams,
@@ -133,6 +135,25 @@ export class YellowCardClient implements TransactionsClient {
     return this.#getFiat("receive", id, options.by ?? "id");
   }
 
+  /**
+   * Registers (or replaces) the travel-rule callback endpoint:
+   * `POST /business/callback-config`. Yellow Card keeps one endpoint per
+   * account, so this is an upsert. `apiKey` is the key id whose secret will
+   * sign the callbacks, which your `TravelRuleCallback` verifies with.
+   */
+  async upsertCallbackConfig(config: CallbackConfigInput): Promise<CallbackConfig> {
+    const path = "/business/callback-config";
+    const endpoint = new URL(config.endpoint);
+    if (endpoint.protocol !== "https:") throw new TypeError("upsertCallbackConfig: endpoint must use https.");
+    const body = await this.#request("POST", path, {}, { endpoint: endpoint.toString(), apiKey: config.apiKey ?? this.#apiKeyId });
+    return {
+      partnerId: typeof body.partnerId === "string" ? body.partnerId : null,
+      endpoint: typeof body.endpoint === "string" ? body.endpoint : endpoint.toString(),
+      createdAt: typeof body.createdAt === "string" ? body.createdAt : null,
+      updatedAt: typeof body.updatedAt === "string" ? body.updatedAt : null,
+    };
+  }
+
   /** {@link TransactionsClient} for the worker's authoritative fetch (FR-5): routes by event kind and family. */
   getTransaction(lookup: TransactionLookup): Promise<YcTransaction | null> {
     if (lookup.kind === "custody") return this.getCustodyTransaction(lookup.id);
@@ -159,29 +180,40 @@ export class YellowCardClient implements TransactionsClient {
     }
   }
 
-  async #get(path: string, query: Query): Promise<Record<string, unknown>> {
+  #get(path: string, query: Query): Promise<Record<string, unknown>> {
+    return this.#request("GET", path, query, undefined);
+  }
+
+  /**
+   * Sends a signed request, retrying retryable failures. Only call it for
+   * idempotent operations: GETs, and upserts such as callback-config.
+   */
+  async #request(method: "GET" | "POST", path: string, query: Query, json: unknown): Promise<Record<string, unknown>> {
     const search = new URLSearchParams();
     for (const [key, value] of Object.entries(query)) if (value !== undefined && value !== "") search.set(key, String(value));
     const url = `${this.#baseUrl}${path}${search.size > 0 ? `?${search.toString()}` : ""}`;
+    // Serialized once: the signed body hash must match the bytes sent.
+    const body = json === undefined ? undefined : JSON.stringify(json);
 
     for (let attempt = 0; ; attempt++) {
       let error: YellowCardApiError;
       let retryAfterMs: number | undefined;
       try {
         // Re-signed per attempt so the timestamp stays within Yellow Card's ±5 minute window.
-        const headers = await signRequest({ apiKeyId: this.#apiKeyId, secret: this.#secret, method: "GET", path });
+        const headers = await signRequest({ apiKeyId: this.#apiKeyId, secret: this.#secret, method, path, body });
         const response = await this.#fetch(url, {
-          method: "GET",
-          headers: { ...headers, Accept: "application/json" },
+          method,
+          headers: { ...headers, Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+          ...(body === undefined ? {} : { body }),
           signal: AbortSignal.timeout(this.#timeoutMs),
         });
-        if (response.ok) return await jsonObject(response, path);
-        error = new YellowCardApiError("GET", path, response.status, await errorCode(response));
+        if (response.ok) return await jsonObject(response, method, path);
+        error = new YellowCardApiError(method, path, response.status, await errorCode(response));
         retryAfterMs = parseRetryAfter(response.headers.get("retry-after"));
       } catch (caught) {
         if (caught instanceof YellowCardApiError && caught.status !== null) throw caught; // e.g. invalid JSON on 200
         const timedOut = caught instanceof Error && (caught.name === "TimeoutError" || caught.name === "AbortError");
-        error = new YellowCardApiError("GET", path, null, timedOut ? "timeout" : "network_error", { cause: caught });
+        error = new YellowCardApiError(method, path, null, timedOut ? "timeout" : "network_error", { cause: caught });
       }
       if (!error.retryable || attempt >= this.#maxRetries) throw error;
       await this.#sleep(this.#delay(attempt, retryAfterMs));
@@ -195,15 +227,15 @@ export class YellowCardClient implements TransactionsClient {
   }
 }
 
-async function jsonObject(response: Response, path: string): Promise<Record<string, unknown>> {
+async function jsonObject(response: Response, method: string, path: string): Promise<Record<string, unknown>> {
   let body: unknown;
   try {
     body = await response.json();
   } catch {
-    throw new YellowCardApiError("GET", path, response.status, "invalid_response");
+    throw new YellowCardApiError(method, path, response.status, "invalid_response");
   }
   if (typeof body !== "object" || body === null || Array.isArray(body)) {
-    throw new YellowCardApiError("GET", path, response.status, "invalid_response");
+    throw new YellowCardApiError(method, path, response.status, "invalid_response");
   }
   return body as Record<string, unknown>;
 }

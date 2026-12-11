@@ -10,7 +10,8 @@ import {
   Post,
   Req,
 } from "@nestjs/common";
-import { type NodeLikeRequest, RAW_BODY_REQUIRED, type WebhookReceiverLike, socketAddress } from "./shared.js";
+import { type NodeLikeRequest, RAW_BODY_REQUIRED, type TravelRuleCallbackLike, type WebhookReceiverLike, socketAddress } from "./shared.js";
+import type { TravelRuleOriginator } from "../../core/travelrule/callback.js";
 
 /** The request fields the controller reads, on the Express or Fastify platform. */
 export interface NestLikeRequest extends NodeLikeRequest {
@@ -29,6 +30,8 @@ export interface Startable {
 
 export interface YellowCardModuleOptions {
   readonly receiver: WebhookReceiverLike;
+  /** Serves the travel-rule callback (FR-7) at `travelRulePath`. */
+  readonly travelRule?: TravelRuleCallbackLike;
   /** Started when the application boots and stopped on shutdown. */
   readonly processor?: Startable;
   /** Started when the application boots and stopped on shutdown. */
@@ -43,6 +46,13 @@ export interface YellowCardModuleOptions {
 export interface YellowCardModuleAsyncOptions {
   /** Route for the webhook endpoint. Default `yellowcard/webhooks`. */
   readonly path?: string;
+  /**
+   * Route for the travel-rule callback. Set it to register the route; the
+   * factory must then return `travelRule`. (With `forRoot`, the route is
+   * registered whenever `travelRule` is given, at this path or the default
+   * `yellowcard/travel-rule`.)
+   */
+  readonly travelRulePath?: string;
   readonly imports?: ModuleMetadata["imports"];
   readonly inject?: (InjectionToken | OptionalFactoryDependency)[];
   readonly useFactory: (...args: never[]) => YellowCardModuleOptions | Promise<YellowCardModuleOptions>;
@@ -52,12 +62,16 @@ export interface YellowCardModuleAsyncOptions {
 export const YELLOWCARD_MODULE_OPTIONS = Symbol("YELLOWCARD_MODULE_OPTIONS");
 
 const DEFAULT_PATH = "yellowcard/webhooks";
+const DEFAULT_TRAVEL_RULE_PATH = "yellowcard/travel-rule";
 
 const REASONS: Readonly<Record<number, string>> = {
   400: "Bad Request",
   401: "Unauthorized",
   403: "Forbidden",
+  404: "Not Found",
+  500: "Internal Server Error",
   503: "Service Unavailable",
+  504: "Gateway Timeout",
 };
 
 /**
@@ -80,13 +94,14 @@ const REASONS: Readonly<Record<number, string>> = {
 // A static-only class is the NestJS convention for dynamic modules.
 // eslint-disable-next-line @typescript-eslint/no-extraneous-class
 export class YellowCardWebhookModule {
-  static forRoot(options: YellowCardModuleOptions & { readonly path?: string }): DynamicModule {
-    return build(options.path, [], { provide: YELLOWCARD_MODULE_OPTIONS, useValue: options });
+  static forRoot(options: YellowCardModuleOptions & { readonly path?: string; readonly travelRulePath?: string }): DynamicModule {
+    const travelRulePath = options.travelRule ? (options.travelRulePath ?? DEFAULT_TRAVEL_RULE_PATH) : undefined;
+    return build(options.path, travelRulePath, [], { provide: YELLOWCARD_MODULE_OPTIONS, useValue: options });
   }
 
   /** Like `forRoot`, with options built by a factory that can inject other providers (e.g. `ConfigService`). */
   static forRootAsync(options: YellowCardModuleAsyncOptions): DynamicModule {
-    return build(options.path, options.imports ?? [], {
+    return build(options.path, options.travelRulePath, options.imports ?? [], {
       provide: YELLOWCARD_MODULE_OPTIONS,
       useFactory: options.useFactory as (...args: unknown[]) => YellowCardModuleOptions | Promise<YellowCardModuleOptions>,
       inject: options.inject ?? [],
@@ -94,11 +109,14 @@ export class YellowCardWebhookModule {
   }
 }
 
-function build(path: string | undefined, imports: NonNullable<ModuleMetadata["imports"]>, optionsProvider: NonNullable<ModuleMetadata["providers"]>[number]): DynamicModule {
+function build(
+  path: string | undefined,
+  travelRulePath: string | undefined,
+  imports: NonNullable<ModuleMetadata["imports"]>, optionsProvider: NonNullable<ModuleMetadata["providers"]>[number]): DynamicModule {
   return {
     module: YellowCardWebhookModule,
     imports,
-    controllers: [webhookController(path ?? DEFAULT_PATH)],
+    controllers: [webhookController(path ?? DEFAULT_PATH), ...(travelRulePath ? [travelRuleController(travelRulePath)] : [])],
     providers: [optionsProvider, YellowCardLifecycle],
     exports: [YELLOWCARD_MODULE_OPTIONS],
   };
@@ -133,6 +151,34 @@ function webhookController(path: string): new (options: YellowCardModuleOptions)
   decorateMethod(YellowCardWebhookController.prototype, "handle", Post(), HttpCode(200));
   Controller(path)(YellowCardWebhookController);
   return YellowCardWebhookController;
+}
+
+/** Builds the travel-rule callback controller (FR-7) for a given path. */
+function travelRuleController(path: string): new (options: YellowCardModuleOptions) => unknown {
+  class YellowCardTravelRuleController {
+    constructor(private readonly options: YellowCardModuleOptions) {}
+
+    async handle(request: NestLikeRequest): Promise<TravelRuleOriginator> {
+      const { travelRule } = this.options;
+      if (!travelRule) throw new Error("YellowCardWebhookModule: travelRulePath is set but the options have no travelRule callback.");
+      const rawBody = request.rawBody instanceof Uint8Array ? request.rawBody : request.body instanceof Uint8Array ? request.body : undefined;
+      if (!rawBody) {
+        throw new Error(`${RAW_BODY_REQUIRED}Create the app with NestFactory.create(AppModule, { rawBody: true }).`);
+      }
+      const remoteAddress = this.options.getRemoteAddress
+        ? this.options.getRemoteAddress(request)
+        : (socketAddress(request) ?? request.raw?.socket?.remoteAddress);
+      const result = await travelRule.handle({ rawBody, headers: request.headers, remoteAddress });
+      if (result.outcome !== "resolved") throw new HttpException(REASONS[result.status] ?? "Error", result.status);
+      return result.body;
+    }
+  }
+
+  Inject(YELLOWCARD_MODULE_OPTIONS)(YellowCardTravelRuleController, undefined, 0);
+  Req()(YellowCardTravelRuleController.prototype, "handle", 0);
+  decorateMethod(YellowCardTravelRuleController.prototype, "handle", Post(), HttpCode(200));
+  Controller(path)(YellowCardTravelRuleController);
+  return YellowCardTravelRuleController;
 }
 
 /** Starts the processor and reconciler on bootstrap and stops them on shutdown. */

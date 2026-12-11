@@ -1,9 +1,15 @@
 import type { HeadersInput } from "../../core/internal/headers.js";
 import type { IncomingWebhook, ReceiveResult } from "../../core/receive/receiver.js";
+import type { IncomingCallback, TravelRuleResult } from "../../core/travelrule/callback.js";
 
 /** Anything with the receiver's `handle` method, e.g. a `WebhookReceiver`. */
 export interface WebhookReceiverLike {
   handle(request: IncomingWebhook): Promise<ReceiveResult>;
+}
+
+/** Anything with the travel-rule callback's `handle` method, e.g. a `TravelRuleCallback`. */
+export interface TravelRuleCallbackLike {
+  handle(request: IncomingCallback): Promise<TravelRuleResult>;
 }
 
 /** Shown when a framework handed over a parsed body instead of the raw bytes. */

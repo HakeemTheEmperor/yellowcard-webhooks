@@ -1,4 +1,4 @@
-import { type NodeLikeRequest, RAW_BODY_REQUIRED, type WebhookReceiverLike, socketAddress } from "./shared.js";
+import { type NodeLikeRequest, RAW_BODY_REQUIRED, type TravelRuleCallbackLike, type WebhookReceiverLike, socketAddress } from "./shared.js";
 
 /** The parts of an Express (4 or 5) request the handler reads. */
 export interface ExpressLikeRequest extends NodeLikeRequest {
@@ -38,7 +38,7 @@ export function yellowCardWebhook<Req extends ExpressLikeRequest = ExpressLikeRe
   options: ExpressWebhookOptions<Req> = {},
 ): (request: Req, response: ExpressLikeResponse, next: (error?: unknown) => void) => void {
   return (request, response, next) => {
-    const rawBody = request.body instanceof Uint8Array ? request.body : request.rawBody instanceof Uint8Array ? request.rawBody : undefined;
+    const rawBody = rawBodyOf(request);
     if (!rawBody) {
       next(new Error(`${RAW_BODY_REQUIRED}Mount express.raw({ type: "*/*" }) on this route, before any JSON parser.`));
       return;
@@ -51,4 +51,46 @@ export function yellowCardWebhook<Req extends ExpressLikeRequest = ExpressLikeRe
       })
       .catch(next);
   };
+}
+
+/** The parts of an Express response the travel-rule handler uses. */
+export interface ExpressLikeJsonResponse {
+  status(code: number): { end(): unknown; json(body: unknown): unknown };
+}
+
+/**
+ * Express route handler for the travel-rule callback (FR-7). Mount it with a
+ * raw body parser, like the webhook route:
+ *
+ * ```ts
+ * app.post("/yellowcard/travel-rule", express.raw({ type: "*\/*" }), yellowCardTravelRule(callback));
+ * ```
+ *
+ * Answers 200 with `{ firstname, lastname, country }`, or a bare status with no body.
+ */
+export function yellowCardTravelRule<Req extends ExpressLikeRequest = ExpressLikeRequest>(
+  callback: TravelRuleCallbackLike,
+  options: ExpressWebhookOptions<Req> = {},
+): (request: Req, response: ExpressLikeJsonResponse, next: (error?: unknown) => void) => void {
+  return (request, response, next) => {
+    const rawBody = rawBodyOf(request);
+    if (!rawBody) {
+      next(new Error(`${RAW_BODY_REQUIRED}Mount express.raw({ type: "*/*" }) on this route, before any JSON parser.`));
+      return;
+    }
+    const remoteAddress = options.getRemoteAddress ? options.getRemoteAddress(request) : socketAddress(request);
+    callback
+      .handle({ rawBody, headers: request.headers, remoteAddress })
+      .then((result) => {
+        if (result.outcome === "resolved") response.status(200).json(result.body);
+        else response.status(result.status).end();
+      })
+      .catch(next);
+  };
+}
+
+function rawBodyOf(request: ExpressLikeRequest): Uint8Array | undefined {
+  if (request.body instanceof Uint8Array) return request.body;
+  if (request.rawBody instanceof Uint8Array) return request.rawBody;
+  return undefined;
 }
