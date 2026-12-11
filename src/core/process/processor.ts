@@ -1,10 +1,10 @@
 import { type YcWebhookEvent, parseWebhookPayload } from "../events/payloads.js";
 import { type LogFields, type LogLevel, type Logger, type MetricName, type Metrics, noopLogger, noopMetrics, safely } from "../obs/hooks.js";
 import type { EventQueue, EventSource, Lease } from "../receive/queue.js";
-import type { IdempotencyStore } from "./idempotency.js";
+import { type AtomicIdempotencyStore, type IdempotencyStore, type ProcessedRecord, isAtomicIdempotencyStore } from "./idempotency.js";
 import { type TransactionsClient, UnsupportedLookupError, type YcTransaction } from "./transactions.js";
 
-export interface HandlerContext {
+export interface HandlerContext<Tx = undefined> {
   /** The event key, `eventKey(id, status)` (D6). */
   readonly key: string;
   readonly source: EventSource;
@@ -13,6 +13,11 @@ export interface HandlerContext {
   readonly attempt: number;
   /** The authoritative Get Transaction record, when `fetchAuthoritative` is on (FR-5, D4). */
   readonly record?: YcTransaction;
+  /**
+   * In atomic mode, the open transaction the event key is recorded in. Write
+   * your effect through it so the effect and the key commit together (D1).
+   */
+  readonly tx?: Tx;
 }
 
 /**
@@ -24,14 +29,23 @@ export interface HandlerContext {
  * monotonic and ignore a non-terminal status once a terminal one
  * (`complete`/`failed`) has been applied.
  *
+ * In atomic mode the handler runs inside a transaction with the key insert;
+ * an effect written through `context.tx` is applied exactly once.
+ *
  * Throw to retry the event later.
  */
-export type EventHandler = (event: YcWebhookEvent, context: HandlerContext) => Promise<void> | void;
+export type EventHandler<Tx = undefined> = (event: YcWebhookEvent, context: HandlerContext<Tx>) => Promise<void> | void;
 
-export interface ProcessorOptions {
+export interface ProcessorOptions<Tx = undefined> {
   readonly queue: EventQueue;
-  readonly idempotency: IdempotencyStore;
-  readonly handler: EventHandler;
+  readonly idempotency: IdempotencyStore | AtomicIdempotencyStore<Tx>;
+  readonly handler: EventHandler<Tx>;
+  /**
+   * Opt-in atomic mode (D1): record the event key in the same transaction as
+   * the handler's effect. Requires an `AtomicIdempotencyStore`, such as the
+   * Postgres store, and a handler that writes its effect through `context.tx`.
+   */
+  readonly atomic?: boolean;
   /** Fetch the authoritative record before calling the handler (FR-5). Requires `transactions`. */
   readonly fetchAuthoritative?: boolean;
   readonly transactions?: TransactionsClient;
@@ -79,10 +93,11 @@ const EMPTY_BATCH: BatchResult = { leased: 0, processed: 0, deduped: 0, retried:
  * Run it as a loop with `start()`/`stop()`, or drive it yourself with
  * `processBatch()`/`drain()` (e.g. from a cron job or a test).
  */
-export class Processor {
+export class Processor<Tx = undefined> {
   readonly #queue: EventQueue;
   readonly #idempotency: IdempotencyStore;
-  readonly #handler: EventHandler;
+  readonly #atomic: AtomicIdempotencyStore<Tx> | undefined;
+  readonly #handler: EventHandler<Tx>;
   readonly #transactions: TransactionsClient | undefined;
   readonly #concurrency: number;
   readonly #pollIntervalMs: number;
@@ -99,12 +114,16 @@ export class Processor {
   #current: Promise<unknown> | undefined;
   #wakeRequested = false;
 
-  constructor(options: ProcessorOptions) {
+  constructor(options: ProcessorOptions<Tx>) {
     if (options.fetchAuthoritative && !options.transactions) {
       throw new TypeError("Processor: fetchAuthoritative requires a transactions client.");
     }
+    if (options.atomic && !isAtomicIdempotencyStore<Tx>(options.idempotency)) {
+      throw new TypeError("Processor: atomic mode requires an idempotency store with runExactlyOnce (e.g. the Postgres store).");
+    }
     this.#queue = options.queue;
     this.#idempotency = options.idempotency;
+    this.#atomic = options.atomic ? (options.idempotency as AtomicIdempotencyStore<Tx>) : undefined;
     this.#handler = options.handler;
     this.#transactions = options.fetchAuthoritative ? options.transactions : undefined;
     this.#concurrency = positive(options.concurrency, 10, "concurrency");
@@ -223,26 +242,42 @@ export class Processor {
         record = await this.#fetchRecord(this.#transactions, queued.id, queued.payload.sequenceId, parsed.value, fields);
       }
 
-      const started = Date.now();
-      await this.#handler(parsed.value, {
+      const context: HandlerContext<Tx> = {
         key: queued.key,
         source: queued.source,
         receivedAt: queued.receivedAt,
         attempt: queued.attempts,
         ...(record ? { record } : {}),
-      });
-      safely(() => { this.#metrics.timing("event.handler_ms", Date.now() - started); });
-
-      await this.#idempotency.markProcessed({
+      };
+      const processed: ProcessedRecord = {
         key: queued.key,
         id: queued.id,
         status: queued.status,
         sequenceId: stringOrNull(queued.payload.sequenceId),
         source: queued.source,
         processedAt: new Date(),
-      });
+      };
+
+      const started = Date.now();
+      let duplicate = false;
+      if (this.#atomic) {
+        const outcome = await this.#atomic.runExactlyOnce(processed, async (tx) => {
+          await this.#handler(parsed.value, { ...context, tx });
+        });
+        duplicate = outcome === "duplicate";
+      } else {
+        await this.#handler(parsed.value, context);
+        await this.#idempotency.markProcessed(processed);
+      }
+      safely(() => { this.#metrics.timing("event.handler_ms", Date.now() - started); });
+
       // If this ack is lost, the lease expires and the next attempt is deduplicated.
       await this.#queue.ack(lease);
+      if (duplicate) {
+        // Another worker recorded the key between our check and our transaction.
+        this.#count("event.deduped");
+        return "deduped";
+      }
       this.#count("event.processed");
       return "processed";
     } catch (error) {

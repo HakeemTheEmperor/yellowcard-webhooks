@@ -81,7 +81,12 @@ export {
 } from "./core/receive/receiver.js";
 
 // FR-4/FR-5: worker, idempotency, authoritative fetch
-export type { IdempotencyStore, ProcessedRecord } from "./core/process/idempotency.js";
+export {
+  type AtomicIdempotencyStore,
+  type IdempotencyStore,
+  type ProcessedRecord,
+  isAtomicIdempotencyStore,
+} from "./core/process/idempotency.js";
 export type { TransactionLookup, TransactionsClient, YcTransaction } from "./core/process/transactions.js";
 export {
   type BatchResult,

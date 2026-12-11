@@ -212,10 +212,12 @@ await callback.handle(rawBody, headers);        // returns 200 body or non-2xx
 
 ## 9. Data model (Postgres reference store)
 
-- `yc_webhook_queue(id, status, PRIMARY KEY (id, status), received_at, payload JSONB, event, source, lease_until NULL, attempts)` — `source` is `webhook` or `reconciler`.
-- `yc_processed(id, status, PRIMARY KEY (id, status), sequence_id, processed_at, result)` — the dedupe/idempotency ledger; index on `sequence_id` for correlation.
-- Optional `yc_recon_cursor(scope PK, last_run_at, last_cursor)` for reconciliation bookkeeping.
-- Processed-mark write shares a transaction with the handler effect where the integrator uses the same DB (documented pattern).
+As built in M4 (`postgresSchema()`; Postgres 13+):
+
+- `yc_webhook_queue(event_key PK, id, status, event, source, payload JSONB, received_at, seq, state ready|leased|dead, visible_at, lease_token UUID, attempts, dead_reason, dead_at)`. The primary key is the D6 event key (`eventKey(id, status)`, which lowercases status), equivalent to `(id, status)`. `visible_at` holds both "visible after" for ready rows and "lease expires" for leased rows. Leasing uses `FOR UPDATE SKIP LOCKED`; acked rows are deleted, and dead-lettered rows are kept.
+- `yc_processed(event_key PK, id, status, sequence_id, source, processed_at)` is the dedupe ledger, indexed on `id` and `sequence_id`.
+- No reconciliation cursor table. The reconciler rescans a fixed lookback window each run, which is idempotent.
+- Atomic mode (D1): `PostgresIdempotencyStore.runExactlyOnce` inserts the key first inside a transaction (locking it against concurrent workers), runs the handler with that transaction as `context.tx`, then commits. The effect must be written through `context.tx`.
 
 ## 10. Security requirements
 

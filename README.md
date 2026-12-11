@@ -4,7 +4,7 @@ A reliability toolkit for receiving and reconciling Yellow Card webhooks in Type
 
 > **Unofficial.** This is a community project. It is not affiliated with, endorsed by or supported by Yellow Card.
 
-**Status:** pre-release (milestone M3 of [the PRD](docs/prd.md)). Done so far: signature verification, the `YcHmacV1` request signer, event types, the fast-ack receiver, the exactly-once worker with in-memory stores, a signed API client, and the reconciler. Still to come: framework adapters, the Postgres store and the travel-rule callback. A full quickstart arrives with M6.
+**Status:** pre-release (milestone M4 of [the PRD](docs/prd.md)). Done so far: signature verification, the `YcHmacV1` request signer, event types, the fast-ack receiver, the exactly-once worker, the API client and reconciler, Express/NestJS/Next.js adapters, and the Postgres store. Still to come: the travel-rule callback. A full quickstart arrives with M6.
 
 Requires Node 22.12+. No runtime dependencies. Uses WebCrypto, so the core also runs on edge runtimes.
 
@@ -63,6 +63,59 @@ Pass `fetchAuthoritative: true, transactions: client` to the `Processor` to give
 
 The reconciler covers custody transactions only, because Yellow Card's Get Transactions endpoint doesn't list fiat sends and receives.
 
+## Framework adapters
+
+Each adapter is a separate entry point, so you only load the one you use. Each gives the receiver the **raw** request body, which signature verification needs.
+
+```ts
+// Express: yellowcard-webhook-kit/express
+import { yellowCardWebhook } from "yellowcard-webhook-kit/express";
+app.post("/yellowcard/webhooks", express.raw({ type: "*/*" }), yellowCardWebhook(receiver));
+```
+
+```ts
+// NestJS: yellowcard-webhook-kit/nestjs (create the app with { rawBody: true })
+import { YellowCardWebhookModule } from "yellowcard-webhook-kit/nestjs";
+@Module({ imports: [YellowCardWebhookModule.forRoot({ receiver, processor, reconciler })] })
+export class AppModule {}
+const app = await NestFactory.create(AppModule, { rawBody: true });
+```
+
+```ts
+// Next.js App Router: yellowcard-webhook-kit/next (app/api/yellowcard/webhooks/route.ts)
+import { yellowCardWebhookRoute } from "yellowcard-webhook-kit/next";
+export const POST = yellowCardWebhookRoute(receiver);
+```
+
+On serverless platforms there's no long-running worker. Use a durable store, and run the reconciler and worker from a scheduled route with `yellowCardCronRoute({ processor, reconciler, authorize })`.
+
+For the IP allowlist behind a proxy, pass `getRemoteAddress`. Return an address your proxy sets, never a header the client controls.
+
+## Postgres store
+
+The in-memory stores are for development only. In production, use the Postgres store. It works with any `pg`-compatible pool; the kit has no database driver of its own.
+
+```ts
+import pg from "pg";
+import { PostgresEventQueue, PostgresIdempotencyStore, migratePostgres } from "yellowcard-webhook-kit/postgres";
+
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+await migratePostgres(pool);                     // or apply postgresSchema() in your migration tool
+const queue = new PostgresEventQueue(pool);
+const idempotency = new PostgresIdempotencyStore(pool);
+```
+
+**Atomic mode.** If your business data lives in the same database, set `atomic: true` on the `Processor` and write your effect through `context.tx`. The effect and the processed mark then commit together, so the effect is applied exactly once even if a worker crashes mid-handler.
+
+```ts
+const processor = new Processor({
+  queue, idempotency, atomic: true,
+  handler: async (event, { tx }) => {
+    await tx!.query("UPDATE balances SET amount = amount + $1 WHERE user_id = $2", [/* ... */]);
+  },
+});
+```
+
 ## Verify a webhook directly
 
 Pass the **raw** request body. A parsed and re-serialized object will not verify.
@@ -100,7 +153,11 @@ Keep secrets in environment variables or a secret manager. Never hardcode them.
 
 ```sh
 npm install
-npm run check   # typecheck + lint + tests
+npm run check   # typecheck + lint + tests (Postgres via PGlite)
+
+# Also run the integration tests against a real Postgres server:
+docker run --rm -p 5432:5432 -e POSTGRES_PASSWORD=test postgres:17
+YC_TEST_DATABASE_URL=postgres://postgres:test@localhost:5432/postgres npm test
 npm run build
 ```
 
