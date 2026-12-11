@@ -113,6 +113,8 @@ export { YellowCardApiError } from "./core/api/errors.js";
 export type {
   CallbackConfig,
   CallbackConfigInput,
+  CreateWebhookInput,
+  WebhookSubscription,
   CustodyTransaction,
   FiatTransaction,
   ListTransactionsParams,

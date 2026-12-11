@@ -34,5 +34,6 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint
-      - run: npm test
-      - run: npm run build
+      - run: npm test # includes the offline end-to-end suite (test/e2e)
+      - run: npm run check:package # build, then publint and are-the-types-wrong
+      - run: npm pack --dry-run

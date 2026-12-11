@@ -2,6 +2,28 @@
   "name": "yellowcard-webhook-kit",
   "version": "0.1.0",
   "description": "Unofficial reliability toolkit for receiving and reconciling Yellow Card webhooks in TypeScript.",
+  "keywords": [
+    "yellowcard",
+    "yellow-card",
+    "webhooks",
+    "webhook",
+    "hmac",
+    "idempotency",
+    "reconciliation",
+    "stablecoin",
+    "custody",
+    "travel-rule",
+    "typescript"
+  ],
+  "author": "Toluwalase Akinyemi",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/HakeemTheEmperor/yellowcard-webhooks.git"
+  },
+  "homepage": "https://github.com/HakeemTheEmperor/yellowcard-webhooks#readme",
+  "bugs": {
+    "url": "https://github.com/HakeemTheEmperor/yellowcard-webhooks/issues"
+  },
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
@@ -9,7 +31,10 @@
     "node": ">=22.12"
   },
   "files": [
-    "dist"
+    "dist",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
   ],
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
@@ -73,7 +98,14 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "check": "npm run typecheck && npm run lint && npm test"
+    "test:e2e": "vitest run test/e2e",
+    "check": "npm run typecheck && npm run lint && npm test",
+    "check:package": "npm run build && publint --strict && attw --pack .",
+    "example": "tsx --env-file-if-exists=examples/express/.env examples/express/src/server.ts",
+    "example:send-test-webhook": "tsx --env-file-if-exists=examples/express/.env examples/express/src/send-test-webhook.ts",
+    "example:register-webhook": "tsx --env-file-if-exists=examples/express/.env examples/express/src/register-webhook.ts",
+    "sandbox:e2e": "tsx --env-file-if-exists=examples/sandbox-e2e/.env examples/sandbox-e2e/run.ts",
+    "prepublishOnly": "npm run check && npm run check:package"
   },
   "typesVersions": {
     "*": {
@@ -100,6 +132,7 @@
     }
   },
   "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.5",
     "@electric-sql/pglite": "^0.6.3",
     "@eslint/js": "^10.0.1",
     "@nestjs/common": "^12.6.3",
@@ -112,11 +145,17 @@
     "eslint": "^10.16.0",
     "express": "^5.3.0",
     "pg": "^8.23.1",
+    "publint": "^0.3.25",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",
     "tsup": "^9.0.0",
+    "tsx": "^4.23.15",
     "typescript": "~6.0",
     "typescript-eslint": "^8.75.0",
     "vitest": "^5.1.2"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   }
 }

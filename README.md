@@ -4,9 +4,60 @@ A reliability toolkit for receiving and reconciling Yellow Card webhooks in Type
 
 > **Unofficial.** This is a community project. It is not affiliated with, endorsed by or supported by Yellow Card.
 
-**Status:** pre-release (milestone M5 of [the PRD](docs/prd.md)). Every piece of the kit is built: signature verification, the `YcHmacV1` request signer, event types, the fast-ack receiver, the exactly-once worker, the API client and reconciler, Express/NestJS/Next.js adapters, the Postgres store, and the travel-rule callback. Still to come: the sandbox end-to-end run and a full quickstart (M6).
+Yellow Card delivers each webhook once and never retries. This kit makes sure you still process every event exactly once: it verifies signatures on the raw body, stores before acknowledging, deduplicates, retries your handler, and reconciles against the API to recover webhooks that never arrived.
+
+**Status:** pre-release, v0.1.0. Every feature is built and tested offline against a simulated Yellow Card API (`test/e2e`). The live sandbox run (`npm run sandbox:e2e`) has not been run yet.
 
 Requires Node 22.12+. No runtime dependencies. Uses WebCrypto, so the core also runs on edge runtimes.
+
+## Quickstart (about 10 minutes)
+
+You need Node 22.12+ and a Yellow Card **sandbox** API key id and secret.
+
+**1. Install and configure (2 min)**
+
+```sh
+git clone https://github.com/HakeemTheEmperor/yellowcard-webhooks.git
+cd yellowcard-webhooks
+npm install
+cp examples/express/.env.example examples/express/.env   # then set YC_API_KEY_ID and YC_SECRET
+```
+
+**2. Run the example server (1 min)**
+
+```sh
+npm run example
+```
+
+It listens on `http://localhost:3000` with a webhook receiver at `/yellowcard/webhooks` and a travel-rule callback at `/yellowcard/travel-rule`. It also runs a worker and the reconciler. The code is in [examples/express/src/app.ts](examples/express/src/app.ts), about 150 lines, and is a good template for your own service.
+
+**3. Send it a signed test webhook (1 min)**
+
+In a second terminal:
+
+```sh
+npm run example:send-test-webhook            # → 200, and the server logs "Handled event."
+npm run example:send-test-webhook -- --tamper  # → 401, signature rejected
+```
+
+**4. Receive real sandbox webhooks (5 min)**
+
+Yellow Card can only deliver to a public https URL. Expose the server with a tunnel and subscribe that URL:
+
+```sh
+ngrok http 3000                                                  # or any https tunnel
+npm run example:register-webhook -- https://<your-tunnel-host>   # subscribes .../yellowcard/webhooks
+```
+
+Any sandbox activity on your account now shows up in the server log. Remove the subscription when you're done: `npm run example:register-webhook -- --list`, then `-- --delete <id>`.
+
+**5. Use it in your app**
+
+```sh
+npm install yellowcard-webhook-kit
+```
+
+Copy the wiring from `examples/express/src/app.ts`, replace the in-memory stores with the [Postgres store](#postgres-store), and put your business logic in the handler. The sections below explain each piece.
 
 ## Receive and process webhooks
 
@@ -175,17 +226,37 @@ await fetch("https://sandbox.api.yellowcard.io/business/transactions?limit=50", 
 
 Keep secrets in environment variables or a secret manager. Never hardcode them.
 
-## Development
+## Testing
 
 ```sh
 npm install
-npm run check   # typecheck + lint + tests (Postgres via PGlite)
+npm run check      # typecheck + lint + all tests (Postgres via PGlite)
+npm run test:e2e   # only the end-to-end suite
+```
 
-# Also run the integration tests against a real Postgres server:
+**End-to-end suite** ([test/e2e](test/e2e)). Runs the Express example over real HTTP against a simulated Yellow Card API. The simulator checks the `YcHmacV1` signature on every API call independently of the kit. It signs its webhooks and travel-rule callbacks, delivers each webhook once, and can drop any webhook on purpose. The suite covers these scenarios: a deposit, duplicate redelivery, a tampered webhook, a dropped webhook recovered by the reconciler, a send's full status sequence, an unfunded send failing, and the travel-rule callback (both answered and failing closed). It also checks that the effect is applied at most once.
+
+**Real Postgres.** These integration tests are skipped unless `YC_TEST_DATABASE_URL` is set:
+
+```sh
 docker run --rm -p 5432:5432 -e POSTGRES_PASSWORD=test postgres:17
 YC_TEST_DATABASE_URL=postgres://postgres:test@localhost:5432/postgres npm test
-npm run build
 ```
+
+**Live sandbox run** ([examples/sandbox-e2e/run.ts](examples/sandbox-e2e/run.ts)). Runs the same checks against Yellow Card's sandbox, using sandbox keys and an https tunnel to port 3100:
+
+```sh
+cp examples/sandbox-e2e/.env.example examples/sandbox-e2e/.env   # keys + PUBLIC_URL
+npm run sandbox:e2e
+```
+
+It creates a temporary webhook subscription, two vaults and an unfunded internal send, and drops the send's final webhook so the reconciler has to recover it. It also replays a webhook to check deduplication. Results go to `examples/sandbox-e2e/reports/`, which is git-ignored. The run deletes only the subscription it created. Add `-- --register-travel-rule` to also test the callback, but note that this **replaces** your account's travel-rule endpoint.
+
+## Releasing
+
+1. Update `version` in `package.json` and move the `CHANGELOG.md` entries under the new version.
+2. Run `npm run check && npm run check:package` (build, [publint](https://publint.dev), [are-the-types-wrong](https://arethetypeswrong.github.io)).
+3. Tag and push: `git tag v0.1.0 && git push origin v0.1.0`. The release workflow publishes to npm with provenance. It needs the `NPM_TOKEN` repository secret.
 
 ## License
 

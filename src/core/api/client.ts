@@ -10,6 +10,8 @@ import { YellowCardApiError } from "./errors.js";
 import type {
   CallbackConfig,
   CallbackConfigInput,
+  CreateWebhookInput,
+  WebhookSubscription,
   CustodyTransaction,
   FiatTransaction,
   ListTransactionsParams,
@@ -154,6 +156,35 @@ export class YellowCardClient implements TransactionsClient {
     };
   }
 
+  /**
+   * Subscribes a URL to webhooks: `POST /business/webhooks/`. Omit `state` to
+   * receive every event, custody included, or pass one event name such as
+   * `CUSTODY.COMPLETE`. Accounts can hold several webhooks.
+   */
+  async createWebhook(input: CreateWebhookInput): Promise<WebhookSubscription> {
+    const url = new URL(input.url);
+    if (url.protocol !== "https:") throw new TypeError("createWebhook: url must use https.");
+    const body = await this.#request("POST", "/business/webhooks/", {}, {
+      url: url.toString(),
+      ...(input.state === undefined ? {} : { state: input.state }),
+      ...(input.active === undefined ? {} : { active: input.active }),
+    });
+    return toSubscription(body, "/business/webhooks/");
+  }
+
+  /** The account's webhook subscriptions: `GET /business/webhooks/`. */
+  async listWebhooks(): Promise<WebhookSubscription[]> {
+    const path = "/business/webhooks/";
+    const body = await this.#request("GET", path, {}, undefined);
+    if (!Array.isArray(body.webhooks)) throw new YellowCardApiError("GET", path, 200, "invalid_response");
+    return body.webhooks.map((item: unknown) => toSubscription(item, path));
+  }
+
+  /** Removes one webhook subscription: `DELETE /business/webhooks/{id}`. */
+  async deleteWebhook(id: string): Promise<void> {
+    await this.#request("DELETE", `/business/webhooks/${encodeURIComponent(id)}`, {}, undefined);
+  }
+
   /** {@link TransactionsClient} for the worker's authoritative fetch (FR-5): routes by event kind and family. */
   getTransaction(lookup: TransactionLookup): Promise<YcTransaction | null> {
     if (lookup.kind === "custody") return this.getCustodyTransaction(lookup.id);
@@ -188,7 +219,7 @@ export class YellowCardClient implements TransactionsClient {
    * Sends a signed request, retrying retryable failures. Only call it for
    * idempotent operations: GETs, and upserts such as callback-config.
    */
-  async #request(method: "GET" | "POST", path: string, query: Query, json: unknown): Promise<Record<string, unknown>> {
+  async #request(method: "GET" | "POST" | "DELETE", path: string, query: Query, json: unknown): Promise<Record<string, unknown>> {
     const search = new URLSearchParams();
     for (const [key, value] of Object.entries(query)) if (value !== undefined && value !== "") search.set(key, String(value));
     const url = `${this.#baseUrl}${path}${search.size > 0 ? `?${search.toString()}` : ""}`;
@@ -207,6 +238,7 @@ export class YellowCardClient implements TransactionsClient {
           ...(body === undefined ? {} : { body }),
           signal: AbortSignal.timeout(this.#timeoutMs),
         });
+        if (response.status === 204) return {};
         if (response.ok) return await jsonObject(response, method, path);
         error = new YellowCardApiError(method, path, response.status, await errorCode(response));
         retryAfterMs = parseRetryAfter(response.headers.get("retry-after"));
@@ -250,6 +282,18 @@ async function errorCode(response: Response): Promise<string | null> {
     // Not JSON.
   }
   return null;
+}
+
+function toSubscription(value: unknown, path: string): WebhookSubscription {
+  if (typeof value !== "object" || value === null) throw new YellowCardApiError("GET", path, 200, "invalid_response");
+  const w = value as Record<string, unknown>;
+  if (typeof w.id !== "string" || typeof w.url !== "string") throw new YellowCardApiError("GET", path, 200, "invalid_response");
+  return {
+    id: w.id,
+    url: w.url,
+    state: typeof w.state === "string" ? w.state : "",
+    active: w.active !== false,
+  };
 }
 
 /** `Retry-After` as delta-seconds or an HTTP date, in milliseconds. */
