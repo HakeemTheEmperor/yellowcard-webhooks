@@ -10,11 +10,27 @@ Yellow Card delivers each webhook once and never retries. This kit makes sure yo
 
 Requires Node 22.12+. No runtime dependencies. Uses WebCrypto, so the core also runs on edge runtimes.
 
+## Verification status
+
+This kit is built entirely from Yellow Card's public docs. Its behavior falls into two tiers: proven offline by the test suite, and assumed from the docs pending a run against the live sandbox. Everything in the second tier is isolated so that confirming it — or correcting it — is a small, localized change.
+
+**Proven offline.** The end-to-end suite ([test/e2e](test/e2e)) runs the real adapters over HTTP against a simulator that signs its own traffic and verifies the kit's signatures independently. It covers signature verification (cross-checked against a second HMAC implementation, `node:crypto`, in [test/signer.test.ts](test/signer.test.ts)), exactly-once processing under duplicate redelivery and worker crashes, reconciliation recovering a deliberately dropped webhook, out-of-order status handling, and the travel-rule callback both answering and failing closed. These guarantees hold regardless of the sandbox.
+
+**Assumed from the docs, pending a live sandbox run.** Each item is the documented contract as I read it, with the live check that will confirm it and what protects you if it turns out different:
+
+- **Webhook signature input** — `base64(HMAC-SHA256(secret, raw request body bytes))`, i.e. the exact bytes as received, before any parse or re-serialize. This is the single most important assumption. It lives entirely in [src/core/signature/verify.ts](src/core/signature/verify.ts); if the live bytes differ, that one file changes and nothing else does.
+- **Status-string alignment** — a webhook's `status` and the Transactions API's `status` use the same token for a given terminal state, so the event key `(id, status)` matches across a live webhook and a reconciler recovery. Matching is case- and whitespace-insensitive. If the two ever diverge, your handler still runs correctly (it must be idempotent); only the reconciler's "no gap" accounting would be affected, never your data.
+- **Travel-rule callback** — carries the API key id in the `X-YC-API-Key` header (the body is only `{ vaultId }`) and is signed over the raw body like a webhook. Isolated to [src/core/travelrule/callback.ts](src/core/travelrule/callback.ts).
+- **Event-name tables** — the legacy↔v2 family mapping and the fiat/custody state tables follow the docs as of 2026-12-11. Unknown or renamed names normalize to `{ kind: "unknown" }` rather than throwing, so a new event type is handled safely rather than crashing a receiver.
+- **Reconcile pagination and rate limits** — undocumented, so defaults are conservative (15-minute interval, a cursor-loop guard, a page cap). Tune them once real limits are known.
+
+**Confirming it.** With sandbox keys, `npm run sandbox:e2e` exercises the first three items end to end against Yellow Card itself. Until then, the assumptions above are exactly what the offline suite checks — and if you hit a discrepancy against the real API, please open an issue; corrections to this list are welcome.
+
 ## Quickstart (about 10 minutes)
 
 You need Node 22.12+ and a Yellow Card **sandbox** API key id and secret.
 
-**1. Install and configure (2 min)**
+### 1. Install and configure (2 min)
 
 ```sh
 git clone https://github.com/HakeemTheEmperor/yellowcard-webhooks.git
@@ -23,7 +39,7 @@ npm install
 cp examples/express/.env.example examples/express/.env   # then set YC_API_KEY_ID and YC_SECRET
 ```
 
-**2. Run the example server (1 min)**
+### 2. Run the example server (1 min)
 
 ```sh
 npm run example
@@ -31,7 +47,7 @@ npm run example
 
 It listens on `http://localhost:3000` with a webhook receiver at `/yellowcard/webhooks` and a travel-rule callback at `/yellowcard/travel-rule`. It also runs a worker and the reconciler. The code is in [examples/express/src/app.ts](examples/express/src/app.ts), about 150 lines, and is a good template for your own service.
 
-**3. Send it a signed test webhook (1 min)**
+### 3. Send it a signed test webhook (1 min)
 
 In a second terminal:
 
@@ -40,7 +56,7 @@ npm run example:send-test-webhook            # → 200, and the server logs "Han
 npm run example:send-test-webhook -- --tamper  # → 401, signature rejected
 ```
 
-**4. Receive real sandbox webhooks (5 min)**
+### 4. Receive real sandbox webhooks (5 min)
 
 Yellow Card can only deliver to a public https URL. Expose the server with a tunnel and subscribe that URL:
 
@@ -51,7 +67,7 @@ npm run example:register-webhook -- https://<your-tunnel-host>   # subscribes ..
 
 Any sandbox activity on your account now shows up in the server log. Remove the subscription when you're done: `npm run example:register-webhook -- --list`, then `-- --delete <id>`.
 
-**5. Use it in your app**
+### 5. Use it in your app
 
 ```sh
 npm install yellowcard-webhook-kit
@@ -64,15 +80,22 @@ Copy the wiring from `examples/express/src/app.ts`, replace the in-memory stores
 The receiver verifies each webhook, stores it and returns 200 right away. A worker then runs your handler once per event key `(id, status)`.
 
 ```ts
-import { MemoryEventQueue, MemoryIdempotencyStore, Processor, WebhookReceiver } from "yellowcard-webhook-kit";
+import {
+  MemoryEventQueue,
+  MemoryIdempotencyStore,
+  Processor,
+  WebhookReceiver,
+} from "yellowcard-webhook-kit";
 
-const queue = new MemoryEventQueue();             // dev only: swap for a durable store in production
+const queue = new MemoryEventQueue(); // dev only: swap for a durable store in production
 const processor = new Processor({
   queue,
   idempotency: new MemoryIdempotencyStore(),
   handler: async (event, { attempt, source }) => {
     // Must be idempotent. Throw to retry with backoff.
-    if (event.kind === "custody" && event.payload.status === "complete") { /* credit the user */ }
+    if (event.kind === "custody" && event.payload.status === "complete") {
+      /* credit the user */
+    }
   },
 });
 const receiver = new WebhookReceiver({
@@ -103,11 +126,11 @@ const client = new YellowCardClient({
 });
 const reconciler = new Reconciler({
   transactions: client,
-  idempotency,                                   // the same stores the Processor uses
+  idempotency, // the same stores the Processor uses
   queue,
   onEnqueued: () => processor.notify(),
 });
-reconciler.start();                              // every 15 min, scanning the last 3 days
+reconciler.start(); // every 15 min, scanning the last 3 days
 ```
 
 Pass `fetchAuthoritative: true, transactions: client` to the `Processor` to give your handler the latest Get Transaction record as `context.record`.
@@ -121,13 +144,21 @@ Each adapter is a separate entry point, so you only load the one you use. Each g
 ```ts
 // Express: yellowcard-webhook-kit/express
 import { yellowCardWebhook } from "yellowcard-webhook-kit/express";
-app.post("/yellowcard/webhooks", express.raw({ type: "*/*" }), yellowCardWebhook(receiver));
+app.post(
+  "/yellowcard/webhooks",
+  express.raw({ type: "*/*" }),
+  yellowCardWebhook(receiver),
+);
 ```
 
 ```ts
 // NestJS: yellowcard-webhook-kit/nestjs (create the app with { rawBody: true })
 import { YellowCardWebhookModule } from "yellowcard-webhook-kit/nestjs";
-@Module({ imports: [YellowCardWebhookModule.forRoot({ receiver, processor, reconciler })] })
+@Module({
+  imports: [
+    YellowCardWebhookModule.forRoot({ receiver, processor, reconciler }),
+  ],
+})
 export class AppModule {}
 const app = await NestFactory.create(AppModule, { rawBody: true });
 ```
@@ -148,10 +179,14 @@ The in-memory stores are for development only. In production, use the Postgres s
 
 ```ts
 import pg from "pg";
-import { PostgresEventQueue, PostgresIdempotencyStore, migratePostgres } from "yellowcard-webhook-kit/postgres";
+import {
+  PostgresEventQueue,
+  PostgresIdempotencyStore,
+  migratePostgres,
+} from "yellowcard-webhook-kit/postgres";
 
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
-await migratePostgres(pool);                     // or apply postgresSchema() in your migration tool
+await migratePostgres(pool); // or apply postgresSchema() in your migration tool
 const queue = new PostgresEventQueue(pool);
 const idempotency = new PostgresIdempotencyStore(pool);
 ```
@@ -160,9 +195,16 @@ const idempotency = new PostgresIdempotencyStore(pool);
 
 ```ts
 const processor = new Processor({
-  queue, idempotency, atomic: true,
+  queue,
+  idempotency,
+  atomic: true,
   handler: async (event, { tx }) => {
-    await tx!.query("UPDATE balances SET amount = amount + $1 WHERE user_id = $2", [/* ... */]);
+    await tx!.query(
+      "UPDATE balances SET amount = amount + $1 WHERE user_id = $2",
+      [
+        /* ... */
+      ],
+    );
   },
 });
 ```
@@ -180,13 +222,25 @@ const callback = new TravelRuleCallback({
   // Indexed lookup. Return null for an unknown vault; never a default identity.
   resolver: async (vaultId, { signal }) => {
     const owner = await db.vaultOwners.findByVaultId(vaultId, { signal });
-    return owner && { firstname: owner.firstName, lastname: owner.lastName, country: owner.countryCode };
+    return (
+      owner && {
+        firstname: owner.firstName,
+        lastname: owner.lastName,
+        country: owner.countryCode,
+      }
+    );
   },
 });
-app.post("/yellowcard/travel-rule", express.raw({ type: "*/*" }), yellowCardTravelRule(callback));
+app.post(
+  "/yellowcard/travel-rule",
+  express.raw({ type: "*/*" }),
+  yellowCardTravelRule(callback),
+);
 
 // Register the endpoint once (an upsert: Yellow Card keeps one per account):
-await client.upsertCallbackConfig({ endpoint: "https://api.example.com/yellowcard/travel-rule" });
+await client.upsertCallbackConfig({
+  endpoint: "https://api.example.com/yellowcard/travel-rule",
+});
 ```
 
 - **Known vault:** 200 with exactly `{ firstname, lastname, country }`. Keys are lowercase and `country` is normalized to ISO 3166-1 alpha-2. Any extra fields on your record are dropped.
@@ -198,14 +252,17 @@ await client.upsertCallbackConfig({ endpoint: "https://api.example.com/yellowcar
 Pass the **raw** request body. A parsed and re-serialized object will not verify.
 
 ```ts
-import { parseWebhookPayload, verifyWebhookSignature } from "yellowcard-webhook-kit";
+import {
+  parseWebhookPayload,
+  verifyWebhookSignature,
+} from "yellowcard-webhook-kit";
 
 const verified = await verifyWebhookSignature({
-  rawBody,                                  // exact bytes received
+  rawBody, // exact bytes received
   signature: headers["x-yc-signature"],
   secrets: { [process.env.YC_API_KEY_ID!]: process.env.YC_SECRET! },
 });
-if (!verified.ok) return respond(401);      // verified.error.code says why
+if (!verified.ok) return respond(401); // verified.error.code says why
 
 const event = parseWebhookPayload(verified.value.payload);
 ```
@@ -219,9 +276,12 @@ const headers = await signRequest({
   apiKeyId: process.env.YC_API_KEY_ID!,
   secret: process.env.YC_SECRET!,
   method: "GET",
-  path: "/business/transactions",           // include /business; any query string is not signed
+  path: "/business/transactions", // include /business; any query string is not signed
 });
-await fetch("https://sandbox.api.yellowcard.io/business/transactions?limit=50", { headers });
+await fetch(
+  "https://sandbox.api.yellowcard.io/business/transactions?limit=50",
+  { headers },
+);
 ```
 
 Keep secrets in environment variables or a secret manager. Never hardcode them.
