@@ -13,7 +13,12 @@
     "isolatedModules": true,
     "forceConsistentCasingInFileNames": true,
     "skipLibCheck": true,
-    "noEmit": true
+    "noEmit": true,
+    // Tests and examples import the package by name, as users do; typecheck that against source, not dist.
+    "paths": {
+      "yellowcard-webhook-kit": ["./src/index.ts"],
+      "yellowcard-webhook-kit/*": ["./src/*.ts"]
+    }
   },
-  "include": ["src", "test", "*.config.ts"]
+  "include": ["src", "test", "examples", "*.config.ts"]
 }

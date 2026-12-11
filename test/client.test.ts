@@ -21,7 +21,7 @@ function stubFetch(...replies: Reply[]) {
     });
     const reply = replies.shift() ?? { status: 500 };
     if (reply instanceof Error) return Promise.reject(reply);
-    const body = reply.body === undefined ? "" : typeof reply.body === "string" ? reply.body : JSON.stringify(reply.body);
+    const body = reply.body === undefined ? null : typeof reply.body === "string" ? reply.body : JSON.stringify(reply.body);
     return Promise.resolve(new Response(body, { status: reply.status ?? 200, headers: reply.headers }));
   });
   return { fetch: fetch as unknown as typeof globalThis.fetch, requests, calls: fetch };
@@ -253,6 +253,52 @@ describe("upsertCallbackConfig (travel-rule registration)", () => {
     const { fetch, calls } = stubFetch();
     await expect(client(fetch).client.upsertCallbackConfig({ endpoint: "http://example.com/tr" })).rejects.toThrow(TypeError);
     expect(calls).not.toHaveBeenCalled();
+  });
+});
+
+describe("webhook subscriptions", () => {
+  it("creates a subscription with a signed POST to /business/webhooks/", async () => {
+    const { fetch, requests } = stubFetch({
+      body: { id: "wh-1", partnerId: "p1", url: "https://example.com/yc", state: "CUSTODY.COMPLETE", active: true, createdAt: "x", updatedAt: "x" },
+    });
+    const hook = await client(fetch).client.createWebhook({ url: "https://example.com/yc", state: "CUSTODY.COMPLETE" });
+    expect(hook).toEqual({ id: "wh-1", url: "https://example.com/yc", state: "CUSTODY.COMPLETE", active: true });
+
+    const [request] = requests;
+    expect(request?.url).toBe("https://sandbox.api.yellowcard.io/business/webhooks/");
+    expect(request?.method).toBe("POST");
+    expect(JSON.parse(request?.body ?? "")).toEqual({ url: "https://example.com/yc", state: "CUSTODY.COMPLETE" });
+    const timestamp = request?.headers["X-YC-Timestamp"] ?? "";
+    const bodyHash = createHash("sha256").update(request?.body ?? "").digest("base64");
+    const expected = createHmac("sha256", secret).update(`${timestamp}/business/webhooks/POST${bodyHash}`).digest("base64");
+    expect(request?.headers.Authorization).toBe(`YcHmacV1 ${apiKeyId}:${expected}`);
+  });
+
+  it("omits state for an all-events subscription and refuses a non-https url", async () => {
+    const { fetch, requests, calls } = stubFetch({ body: { id: "wh-2", url: "https://example.com/yc" } });
+    const hook = await client(fetch).client.createWebhook({ url: "https://example.com/yc" });
+    expect(JSON.parse(requests[0]?.body ?? "")).toEqual({ url: "https://example.com/yc" });
+    expect(hook).toMatchObject({ state: "", active: true });
+
+    await expect(client(fetch).client.createWebhook({ url: "http://example.com/yc" })).rejects.toThrow(TypeError);
+    expect(calls).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists subscriptions and rejects a malformed list", async () => {
+    const { fetch } = stubFetch(
+      { body: { webhooks: [{ id: "wh-1", url: "https://a.example/yc", state: "", active: false }] } },
+      { body: { items: [] } },
+    );
+    const c = client(fetch).client;
+    expect(await c.listWebhooks()).toEqual([{ id: "wh-1", url: "https://a.example/yc", state: "", active: false }]);
+    await expect(c.listWebhooks()).rejects.toMatchObject({ code: "invalid_response" });
+  });
+
+  it("deletes a subscription, accepting an empty 204", async () => {
+    const { fetch, requests } = stubFetch({ status: 204 });
+    await expect(client(fetch).client.deleteWebhook("wh/1")).resolves.toBeUndefined();
+    expect(requests[0]?.method).toBe("DELETE");
+    expect(requests[0]?.url).toBe("https://sandbox.api.yellowcard.io/business/webhooks/wh%2F1");
   });
 });
 

@@ -2,3 +2,7 @@ node_modules/
 dist/
 coverage/
 *.log
+
+# Local env files and sandbox run reports
+.env
+examples/sandbox-e2e/reports/

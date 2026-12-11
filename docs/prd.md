@@ -2,8 +2,9 @@
 
 A reliability toolkit for receiving and reconciling Yellow Card webhooks in TypeScript.
 
-- **Status:** draft v1.1, ready to build.
+- **Status:** v1.2. M1–M6 built; the live sandbox run (§11) is pending sandbox credentials.
 - **v1.1 changes (11 Dec 2026):** dedupe/queue key is now the **event key** `(id, status)`, not `id` alone (D6); reconciler diffs on terminal status, not mere presence (FR-6); runtime raised to Node 22+ (D7); pre-verification parsing constrained (FR-1); D5 narrowed to correlation only.
+- **v1.2 changes (11 Dec 2026, M6):** A9 corrected: Simulate Deposit drives virtual-account (fiat) deposits, not custody; §11 sandbox plan rewritten around what the sandbox can actually trigger, plus an offline end-to-end suite against a simulated API.
 - **Doc basis:** verified against Yellow Card's live developer docs (`docs.yellowcard.engineering`) on 10 Dec 2026. Verified facts are in Appendix A; requirements reference them.
 - **Note:** unofficial, community project. Must not use Yellow Card's name or logo as branding; README carries a disclaimer.
 
@@ -231,12 +232,14 @@ As built in M4 (`postgresSchema()`; Postgres 13+):
 
 - **Unit (no account):** signature verify (valid/invalid/tampered/missing-or-unknown `apiKey`), `YcHmacV1` signer vs documented example, dedupe on `(id, status)` including a full CREATED→PROCESSING→COMPLETE sequence, legacy→v2 normalization, redaction, reconciler diff logic with fixtures (missing transaction; missed terminal status; fully reconciled), travel-rule contract (lowercase, ISO-2, unknown→non-2xx).
 - **Contract:** a mock signer generating valid/invalid signatures; replay/duplicate scenarios; out-of-order delivery (terminal before non-terminal); crash-between-effect-and-mark simulation.
-- **Sandbox end-to-end:** using `sandbox.api.yellowcard.io`, test account numbers, sim crypto addresses, and Simulate Deposit —
-  1. Deposit → webhook received, verified, deduped, processed; reconciliation shows no gap.
-  2. Deliver the same event twice → handler effect once.
-  3. Process with the receiver "down" (drop the webhook) → reconciler detects and recovers it.
+- **Offline end-to-end (CI, no account):** the Express example over real HTTP against a simulated Yellow Card API (`test/e2e`). The simulator verifies `YcHmacV1` on every call independently of the kit, signs webhooks and travel-rule callbacks, delivers each webhook once with no retry, and can drop any webhook. Covers:
+  1. Deposit → webhook received, verified, deduped, processed; a later reconciliation finds no gap.
+  2. Deliver the same event twice (byte-identical, original signature) → handler effect once.
+  3. Drop the webhook → reconciler detects and recovers it.
   4. Custody send → `created`/`processing`/`complete` each processed once; drop only `complete` → reconciler recovers it.
-  5. Signed travel-rule callback → correct 200 body within budget.
+  5. Signed travel-rule callback → correct 200 body within budget, send completes; unknown vault → non-2xx, send fails.
+  6. Tampered body → 401, never processed; unfunded send → `created` then `failed`, nothing applied.
+- **Sandbox end-to-end (needs sandbox keys + public https URL):** `examples/sandbox-e2e/run.ts`. The sandbox has no documented way to simulate an inbound custody deposit (A9), so the run drives a custody **send** instead: an INTERNAL send from an unfunded vault, which should emit `CUSTODY.CREATED` then `CUSTODY.FAILED` (a funded vault completes instead). It drops the terminal webhook on arrival and requires the reconciler to recover it; replays a captured webhook to prove dedupe; and records evidence for R1 (signature verifies over the raw bytes received) and R6 (webhook `id` equals the create response `id`). The travel-rule check is opt-in, because registering the callback replaces the account's endpoint. **Status:** written, not yet run; it is the remaining gate for R1 and R6 before publishing 1.0.
 - **CI:** Vitest + lint + typecheck green on GitHub Actions.
 
 ## 12. Milestones
@@ -318,7 +321,7 @@ Sources (append `.md` to any page for markdown; index at `/llms.txt`): `/docs/we
 
 **A8. Travel-rule callback.** Inbound `POST`, 10-s timeout, failure stops the send. Headers `X-YC-Signature` (over raw body) + `X-YC-API-Key` (key id) + `Content-Type: application/json`. Body `{ vaultId }`. Response 200 `{ firstname, lastname, country }` — lowercase, ISO-3166-1 alpha-2; non-2xx with no data if unknown. Registered via `POST /callback-config` (upsert, single endpoint). Re-verified 11 Dec 2026 during M5: the OpenAPI reference gives the path as `POST /business/callback-config` with body `{ endpoint, apiKey }` and response `{ partnerId, endpoint, createdAt, updatedAt }`, so the client uses `/business/callback-config`. The docs don't say whether Yellow Card retries a failed callback, which flows or thresholds trigger it, or how to remove a registration.
 
-**A9. Sandbox.** Base `https://sandbox.api.yellowcard.io`. Test fiat accounts: success `1111111111`, failure `0000000000` (momo `+{cc}1111111111` / `+{cc}0000000000`). Sandbox crypto simulation addresses (success/failure per network). Simulate Deposit (sandbox/staging only) drives inbound custody deposits.
+**A9. Sandbox.** Base `https://sandbox.api.yellowcard.io`. Test fiat accounts: success `1111111111`, failure `0000000000` (momo `+{cc}1111111111` / `+{cc}0000000000`). Sandbox crypto simulation addresses (success/failure per network) apply to direct-settlement payments, not custody. Simulate Deposit (`POST /business/virtual-accounts/simulate-deposit`: `accountNumber`, `amount`, optional `sequenceId`; sandbox/staging only) credits a **virtual bank account**, i.e. a fiat deposit. There is no documented way to simulate an inbound custody deposit, so the sandbox E2E (§11) drives custody sends instead. Webhook subscriptions: `POST /business/webhooks/` (`url`, `state`, `active`), `GET /business/webhooks/` (`{ webhooks: [...] }`), `DELETE /business/webhooks/{id}` (204); an account can hold several.
 
 **A10. Amounts/currencies.** USD is the API base currency; local amounts in `convertedAmount`/`*Local`; `rate` = local units per 1 USD. Fiat incl. NGN, KES, GHS, ZAR, UGX, TZS, ZMW, MXN, ARS, BRL, COP; custody stablecoins USDT, USDC, PYUSD, EURC.
 

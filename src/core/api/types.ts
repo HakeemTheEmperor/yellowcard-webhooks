@@ -108,3 +108,19 @@ export interface CallbackConfig {
   readonly createdAt: string | null;
   readonly updatedAt: string | null;
 }
+
+export interface CreateWebhookInput {
+  /** Your webhook URL. Must be https. */
+  readonly url: string;
+  /** One event name (e.g. `CUSTODY.COMPLETE`), or omit for all events. */
+  readonly state?: string;
+  readonly active?: boolean;
+}
+
+export interface WebhookSubscription {
+  readonly id: string;
+  readonly url: string;
+  /** The subscribed event name; empty for all events. */
+  readonly state: string;
+  readonly active: boolean;
+}
