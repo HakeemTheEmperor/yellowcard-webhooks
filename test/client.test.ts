@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { UnsupportedLookupError, YellowCardApiError, YellowCardClient, type YellowCardClientOptions, parseRetryAfter } from "../src/index.js";
 import { custodyPayload } from "./fixtures.js";
@@ -11,9 +11,14 @@ type Reply = { status?: number; body?: unknown; headers?: Record<string, string>
 
 /** A fetch stub that replays `replies` in order and records each request. */
 function stubFetch(...replies: Reply[]) {
-  const requests: { url: string; headers: Record<string, string> }[] = [];
+  const requests: { url: string; method: string; body: string | undefined; headers: Record<string, string> }[] = [];
   const fetch = vi.fn((url: string | URL | Request, init?: RequestInit) => {
-    requests.push({ url: url instanceof Request ? url.url : url.toString(), headers: { ...(init?.headers as Record<string, string>) } });
+    requests.push({
+      url: url instanceof Request ? url.url : url.toString(),
+      method: init?.method ?? "GET",
+      body: typeof init?.body === "string" ? init.body : undefined,
+      headers: { ...(init?.headers as Record<string, string>) },
+    });
     const reply = replies.shift() ?? { status: 500 };
     if (reply instanceof Error) return Promise.reject(reply);
     const body = reply.body === undefined ? "" : typeof reply.body === "string" ? reply.body : JSON.stringify(reply.body);
@@ -215,6 +220,39 @@ describe("YellowCardClient", () => {
       expect(error.message).toBe("Yellow Card API GET /business/send/x failed: HTTP 400 (ValidationError).");
       expect(JSON.stringify(error)).not.toContain("Jane");
     });
+  });
+});
+
+describe("upsertCallbackConfig (travel-rule registration)", () => {
+  it("POSTs the endpoint and key id, signing the hash of the exact body sent", async () => {
+    const { fetch, requests } = stubFetch({
+      body: { partnerId: "p1", endpoint: "https://example.com/yc/travel-rule", createdAt: "2026-12-11T10:00:00Z", updatedAt: "2026-12-11T10:00:00Z" },
+    });
+    const config = await client(fetch).client.upsertCallbackConfig({ endpoint: "https://example.com/yc/travel-rule" });
+    expect(config).toEqual({ partnerId: "p1", endpoint: "https://example.com/yc/travel-rule", createdAt: "2026-12-11T10:00:00Z", updatedAt: "2026-12-11T10:00:00Z" });
+
+    const [request] = requests;
+    expect(request?.url).toBe("https://sandbox.api.yellowcard.io/business/callback-config");
+    expect(request?.method).toBe("POST");
+    expect(JSON.parse(request?.body ?? "")).toEqual({ endpoint: "https://example.com/yc/travel-rule", apiKey: apiKeyId });
+    expect(request?.headers["Content-Type"]).toBe("application/json");
+
+    const timestamp = request?.headers["X-YC-Timestamp"] ?? "";
+    const bodyHash = createHash("sha256").update(request?.body ?? "").digest("base64");
+    const expected = createHmac("sha256", secret).update(`${timestamp}/business/callback-configPOST${bodyHash}`).digest("base64");
+    expect(request?.headers.Authorization).toBe(`YcHmacV1 ${apiKeyId}:${expected}`);
+  });
+
+  it("can register a different signing key id", async () => {
+    const { fetch, requests } = stubFetch({ body: {} });
+    await client(fetch).client.upsertCallbackConfig({ endpoint: "https://example.com/tr", apiKey: "other-key" });
+    expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({ apiKey: "other-key" });
+  });
+
+  it("refuses a non-https endpoint", async () => {
+    const { fetch, calls } = stubFetch();
+    await expect(client(fetch).client.upsertCallbackConfig({ endpoint: "http://example.com/tr" })).rejects.toThrow(TypeError);
+    expect(calls).not.toHaveBeenCalled();
   });
 });
 

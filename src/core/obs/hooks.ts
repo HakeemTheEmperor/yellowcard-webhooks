@@ -28,7 +28,13 @@ export type MetricName =
   | "reconcile.run"
   | "reconcile.failed"
   | "reconcile.scanned"
-  | "reconcile.gap_recovered";
+  | "reconcile.gap_recovered"
+  | "travelrule.received"
+  | "travelrule.resolved"
+  | "travelrule.not_found"
+  | "travelrule.rejected"
+  | "travelrule.failed"
+  | "travelrule.latency_ms";
 
 export type MetricTags = Readonly<Record<string, string>>;
 

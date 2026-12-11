@@ -4,7 +4,7 @@ A reliability toolkit for receiving and reconciling Yellow Card webhooks in Type
 
 > **Unofficial.** This is a community project. It is not affiliated with, endorsed by or supported by Yellow Card.
 
-**Status:** pre-release (milestone M4 of [the PRD](docs/prd.md)). Done so far: signature verification, the `YcHmacV1` request signer, event types, the fast-ack receiver, the exactly-once worker, the API client and reconciler, Express/NestJS/Next.js adapters, and the Postgres store. Still to come: the travel-rule callback. A full quickstart arrives with M6.
+**Status:** pre-release (milestone M5 of [the PRD](docs/prd.md)). Every piece of the kit is built: signature verification, the `YcHmacV1` request signer, event types, the fast-ack receiver, the exactly-once worker, the API client and reconciler, Express/NestJS/Next.js adapters, the Postgres store, and the travel-rule callback. Still to come: the sandbox end-to-end run and a full quickstart (M6).
 
 Requires Node 22.12+. No runtime dependencies. Uses WebCrypto, so the core also runs on edge runtimes.
 
@@ -115,6 +115,32 @@ const processor = new Processor({
   },
 });
 ```
+
+## Travel-rule callback
+
+During a custody send, Yellow Card calls your callback endpoint with `{ vaultId }` and expects the vault owner within **10 seconds**. A slow, wrong or failed answer fails the send. `TravelRuleCallback` handles the protocol: it checks the signature using the key id in `X-YC-API-Key`, enforces a time budget and validates the answer. You supply the lookup.
+
+```ts
+import { TravelRuleCallback } from "yellowcard-webhook-kit";
+import { yellowCardTravelRule } from "yellowcard-webhook-kit/express";
+
+const callback = new TravelRuleCallback({
+  secrets: { [process.env.YC_API_KEY_ID!]: process.env.YC_SECRET! },
+  // Indexed lookup. Return null for an unknown vault; never a default identity.
+  resolver: async (vaultId, { signal }) => {
+    const owner = await db.vaultOwners.findByVaultId(vaultId, { signal });
+    return owner && { firstname: owner.firstName, lastname: owner.lastName, country: owner.countryCode };
+  },
+});
+app.post("/yellowcard/travel-rule", express.raw({ type: "*/*" }), yellowCardTravelRule(callback));
+
+// Register the endpoint once (an upsert: Yellow Card keeps one per account):
+await client.upsertCallbackConfig({ endpoint: "https://api.example.com/yellowcard/travel-rule" });
+```
+
+- **Known vault:** 200 with exactly `{ firstname, lastname, country }`. Keys are lowercase and `country` is normalized to ISO 3166-1 alpha-2. Any extra fields on your record are dropped.
+- **Unknown vault:** 404. **Bad signature:** 401. **Slow resolver:** 504 after `timeoutMs` (default 5 s). **Invalid answer** (e.g. `KEN` instead of `KE`, or a blank name): 500. None of these send a body.
+- **Other frameworks:** use `travelRule` in the NestJS module (served at `yellowcard/travel-rule`) or `yellowCardTravelRuleRoute(callback)` in Next.js. Avoid serverless cold starts on this route.
 
 ## Verify a webhook directly
 

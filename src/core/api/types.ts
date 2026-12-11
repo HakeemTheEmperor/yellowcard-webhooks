@@ -93,3 +93,18 @@ export interface ReconReport {
   readonly skipped: number;
   readonly pagination: Pagination;
 }
+
+export interface CallbackConfigInput {
+  /** Your travel-rule callback URL. Must be https. */
+  readonly endpoint: string;
+  /** The API key id whose secret signs the callbacks. Defaults to the client's own key id. */
+  readonly apiKey?: string;
+}
+
+/** `POST /business/callback-config` response. */
+export interface CallbackConfig {
+  readonly partnerId: string | null;
+  readonly endpoint: string;
+  readonly createdAt: string | null;
+  readonly updatedAt: string | null;
+}

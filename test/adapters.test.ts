@@ -4,11 +4,12 @@ import type { AddressInfo } from "node:net";
 import { Test } from "@nestjs/testing";
 import express from "express";
 import { describe, expect, it, vi } from "vitest";
-import { yellowCardWebhook } from "../src/express.js";
-import { MemoryEventQueue, WebhookReceiver } from "../src/index.js";
+import { yellowCardTravelRule, yellowCardWebhook } from "../src/express.js";
+import { MemoryEventQueue, type TravelRuleCallback, WebhookReceiver } from "../src/index.js";
 import { YELLOWCARD_MODULE_OPTIONS, YellowCardWebhookModule, type YellowCardModuleOptions } from "../src/nestjs.js";
-import { yellowCardCronRoute, yellowCardWebhookRoute } from "../src/next.js";
+import { yellowCardCronRoute, yellowCardTravelRuleRoute, yellowCardWebhookRoute } from "../src/next.js";
 import { type AdapterHarness, receiverContract } from "./contract/receiver-contract.js";
+import { type CallbackHarness, travelRuleContract } from "./contract/travel-rule-contract.js";
 import { TEST_SECRET, fiatPayload } from "./fixtures.js";
 import { secrets } from "./helpers.js";
 
@@ -41,6 +42,22 @@ function signed(body: string) {
   return { "content-type": "application/json", "x-yc-signature": createHmac("sha256", TEST_SECRET).update(body).digest("base64") };
 }
 
+/** Sends travel-rule callbacks to a listening Node HTTP server. */
+function callbackHarness(server: { address(): AddressInfo | string | null }, close: () => Promise<void>, path: string): CallbackHarness {
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("server is not listening on TCP");
+  const url = `http://${LOOPBACK}:${String(address.port)}${path}`;
+  return {
+    send: async ({ body, headers }) => {
+      const response = await fetch(url, { method: "POST", body, headers });
+      return { status: response.status, contentType: response.headers.get("content-type"), text: await response.text() };
+    },
+    close,
+  };
+}
+
+const noReceiver = new WebhookReceiver({ secrets, queue: new MemoryEventQueue() });
+
 // ---------------------------------------------------------------- Express
 
 receiverContract("Express", {
@@ -50,6 +67,15 @@ receiverContract("Express", {
     app.post("/yc", express.raw({ type: "*/*" }), yellowCardWebhook(receiver));
     const server = await listen(app);
     return httpHarness(server, () => closeServer(server), "/yc");
+  },
+});
+
+travelRuleContract("Express", {
+  async mount(callback: TravelRuleCallback) {
+    const app = express();
+    app.post("/tr", express.raw({ type: "*/*" }), yellowCardTravelRule(callback));
+    const server = await listen(app);
+    return callbackHarness(server, () => closeServer(server), "/tr");
   },
 });
 
@@ -112,7 +138,21 @@ receiverContract("NestJS", {
   },
 });
 
+travelRuleContract("NestJS", {
+  async mount(callback: TravelRuleCallback) {
+    const app = await nestApp({ receiver: noReceiver, travelRule: callback });
+    return callbackHarness(app.getHttpServer() as import("node:http").Server, () => app.close(), "/yellowcard/travel-rule");
+  },
+});
+
 describe("NestJS adapter", () => {
+  it("registers the travel-rule route only when a callback is configured", async () => {
+    const app = await nestApp({ receiver: noReceiver });
+    const harness = callbackHarness(app.getHttpServer() as import("node:http").Server, () => app.close(), "/yellowcard/travel-rule");
+    expect((await harness.send({ body: "{}", headers: { "content-type": "application/json" } })).status).toBe(404);
+    await harness.close();
+  });
+
   it("answers 500 when the app was created without rawBody", async () => {
     const queue = new MemoryEventQueue();
     const app = await nestApp({ receiver: new WebhookReceiver({ secrets, queue }) }, {});
@@ -186,6 +226,19 @@ receiverContract("Next.js route handler", {
     return Promise.resolve({
       send: async ({ body, headers }) =>
         (await POST(new Request("http://localhost/api/yc", { method: "POST", body, headers: { ...headers, "x-real-ip": LOOPBACK } }))).status,
+      close: () => Promise.resolve(),
+    });
+  },
+});
+
+travelRuleContract("Next.js route handler", {
+  mount(callback: TravelRuleCallback) {
+    const POST = yellowCardTravelRuleRoute(callback);
+    return Promise.resolve({
+      send: async ({ body, headers }) => {
+        const response = await POST(new Request("http://localhost/api/tr", { method: "POST", body, headers }));
+        return { status: response.status, contentType: response.headers.get("content-type"), text: await response.text() };
+      },
       close: () => Promise.resolve(),
     });
   },

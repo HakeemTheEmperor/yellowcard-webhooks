@@ -1,4 +1,4 @@
-import type { WebhookReceiverLike } from "./shared.js";
+import type { TravelRuleCallbackLike, WebhookReceiverLike } from "./shared.js";
 
 export interface NextWebhookOptions {
   /**
@@ -32,6 +32,33 @@ export function yellowCardWebhookRoute(receiver: WebhookReceiverLike, options: N
       remoteAddress: options.getRemoteAddress?.(request) ?? null,
     });
     return new Response(null, { status: result.status });
+  };
+}
+
+/**
+ * Next.js route handler for the travel-rule callback (FR-7):
+ *
+ * ```ts
+ * // app/api/yellowcard/travel-rule/route.ts
+ * export const POST = yellowCardTravelRuleRoute(callback);
+ * ```
+ *
+ * Answers 200 with `{ firstname, lastname, country }`, or a bare status with
+ * no body. Avoid cold starts on this route: Yellow Card fails the send if it
+ * gets no answer within 10 seconds.
+ */
+export function yellowCardTravelRuleRoute(
+  callback: TravelRuleCallbackLike,
+  options: NextWebhookOptions = {},
+): (request: Request) => Promise<Response> {
+  return async (request) => {
+    const rawBody = new Uint8Array(await request.arrayBuffer());
+    const result = await callback.handle({
+      rawBody,
+      headers: request.headers,
+      remoteAddress: options.getRemoteAddress?.(request) ?? null,
+    });
+    return result.outcome === "resolved" ? Response.json(result.body) : new Response(null, { status: result.status });
   };
 }
 

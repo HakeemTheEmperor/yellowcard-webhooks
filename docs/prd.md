@@ -260,6 +260,7 @@ As built in M4 (`postgresSchema()`; Postgres 13+):
 
 - R1. **Inbound HMAC construction** — assumed HMAC-SHA256 over the raw body, base64. Confirm byte-for-byte by capturing one real sandbox webhook before publishing. (High confidence; one check.)
 - R2. **Rate limits undocumented** — reconciler must default to conservative polling + backoff on 429.
+- R8. **Travel-rule unknowns.** Retry behaviour after a failed or timed-out callback, and which sends trigger it, are undocumented (A8). The template assumes no retry and fails closed. Confirm in the sandbox (M6) along with the `/business/callback-config` path.
 - R7. **Fiat reconciliation not covered** — `GET /business/transactions` lists custody only, so v1's reconciler recovers missed custody webhooks only. Fiat recovery needs the fiat list endpoints (A7) and a decision on which of the 29 fiat statuses are terminal. The reconciler reads through a source interface, so this is additive.
 - R3. **Account access** — some flows need a sandbox key; keep the core provable without one (fixtures + mock signer).
 - R4. **Overlap** — Yellow Card may have internal tooling; position as an integrator toolkit, not a replacement.
@@ -315,7 +316,7 @@ Sources (append `.md` to any page for markdown; index at `/llms.txt`): `/docs/we
 - Fiat: `GET /business/send/{id}`, `/business/send/sequence-id/{id}`, `/business/receive/{id}`, `/business/receive/sequence-id/{id}`. Fiat records use a separate 29-value status enum. Fiat list endpoints (`GET /business/sends`, `GET /business/receives`) exist but were not verified.
 - No 429 or `Retry-After` behaviour is documented.
 
-**A8. Travel-rule callback.** Inbound `POST`, 10-s timeout, failure stops the send. Headers `X-YC-Signature` (over raw body) + `X-YC-API-Key` (key id) + `Content-Type: application/json`. Body `{ vaultId }`. Response 200 `{ firstname, lastname, country }` — lowercase, ISO-3166-1 alpha-2; non-2xx with no data if unknown. Registered via `POST /callback-config` (upsert, single endpoint).
+**A8. Travel-rule callback.** Inbound `POST`, 10-s timeout, failure stops the send. Headers `X-YC-Signature` (over raw body) + `X-YC-API-Key` (key id) + `Content-Type: application/json`. Body `{ vaultId }`. Response 200 `{ firstname, lastname, country }` — lowercase, ISO-3166-1 alpha-2; non-2xx with no data if unknown. Registered via `POST /callback-config` (upsert, single endpoint). Re-verified 11 Dec 2026 during M5: the OpenAPI reference gives the path as `POST /business/callback-config` with body `{ endpoint, apiKey }` and response `{ partnerId, endpoint, createdAt, updatedAt }`, so the client uses `/business/callback-config`. The docs don't say whether Yellow Card retries a failed callback, which flows or thresholds trigger it, or how to remove a registration.
 
 **A9. Sandbox.** Base `https://sandbox.api.yellowcard.io`. Test fiat accounts: success `1111111111`, failure `0000000000` (momo `+{cc}1111111111` / `+{cc}0000000000`). Sandbox crypto simulation addresses (success/failure per network). Simulate Deposit (sandbox/staging only) drives inbound custody deposits.
 
