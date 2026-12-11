@@ -105,6 +105,7 @@ Detect and recover events that were never delivered.
 - Recovered events are marked as such (e.g. `source: "reconciler"`) so handlers and metrics can tell them apart from live webhooks.
 - Correlate to the integrator's own records via `sequenceId` (D5).
 - Backoff on `429`/errors; polling interval and page size configurable.
+- **Scope (v1):** custody transactions, the only kind `GET /business/transactions` lists (A7). Fiat recovery is deferred (R7).
 - **AC:** given a transaction that completed upstream but was never processed locally, a reconciler run detects the gap and the handler processes it exactly once; given a transaction whose `processing` event was processed but whose `complete` webhook was dropped, a run recovers `complete` exactly once; a fully-reconciled state produces no spurious work.
 
 ### FR-7 — Travel-rule callback template
@@ -257,6 +258,7 @@ await callback.handle(rawBody, headers);        // returns 200 body or non-2xx
 
 - R1. **Inbound HMAC construction** — assumed HMAC-SHA256 over the raw body, base64. Confirm byte-for-byte by capturing one real sandbox webhook before publishing. (High confidence; one check.)
 - R2. **Rate limits undocumented** — reconciler must default to conservative polling + backoff on 429.
+- R7. **Fiat reconciliation not covered** — `GET /business/transactions` lists custody only, so v1's reconciler recovers missed custody webhooks only. Fiat recovery needs the fiat list endpoints (A7) and a decision on which of the 29 fiat statuses are terminal. The reconciler reads through a source interface, so this is additive.
 - R3. **Account access** — some flows need a sandbox key; keep the core provable without one (fixtures + mock signer).
 - R4. **Overlap** — Yellow Card may have internal tooling; position as an integrator toolkit, not a replacement.
 - R5. **Docs drift** — event-name migration (v2) and endpoints may change; isolate behind interfaces and pin doc versions in Appendix A.
@@ -303,7 +305,13 @@ Sources (append `.md` to any page for markdown; index at `/llms.txt`): `/docs/we
 
 **A6. Documented processing flow.** Verify `X-YC-Signature` → read `id` + `status` → call Get Transaction (by id or sequenceId) for authoritative detail → reconcile against your record via `sequenceId` → return 2xx quickly and work asynchronously.
 
-**A7. Reconciliation endpoints.** `GET /business/transactions` (cursor pagination; filter vaultId, token, status, addresses, hash, date range). Get Transaction by id/sequenceId. Get Reconciliation Report (opening/closing balances per token + transactions over a date range).
+**A7. Reconciliation endpoints** (re-verified 11 Dec 2026 during M3).
+
+- `GET /business/transactions` lists **custody transactions only** (crypto sends and receives, `type: send|receive`, status `created|processing|complete|failed`). Query: `vaultId`, `startDate`/`endDate` (ISO date; which timestamp they filter on is undocumented), `token`, `status` (no enum given), `sourceVaultId`, `destinationVaultId`, `sourceAddress`, `destinationAddress`, `txHash`, `pageSize` (1–100, default 15), `cursor`. Response `{ transactions, pagination: { pageSize, nextCursor, total } }`; `nextCursor` null/absent on the last page.
+- `GET /business/sends/{id}`: one custody send or receive, by id or sequenceId.
+- `GET /business/recon`: required `startDate`/`endDate` (`YYYY-MM-DD`), `pageSize`, `cursor`. Response `{ dateRange, openingBalance, closingBalance, transactions, pagination }`.
+- Fiat: `GET /business/send/{id}`, `/business/send/sequence-id/{id}`, `/business/receive/{id}`, `/business/receive/sequence-id/{id}`. Fiat records use a separate 29-value status enum. Fiat list endpoints (`GET /business/sends`, `GET /business/receives`) exist but were not verified.
+- No 429 or `Retry-After` behaviour is documented.
 
 **A8. Travel-rule callback.** Inbound `POST`, 10-s timeout, failure stops the send. Headers `X-YC-Signature` (over raw body) + `X-YC-API-Key` (key id) + `Content-Type: application/json`. Body `{ vaultId }`. Response 200 `{ firstname, lastname, country }` — lowercase, ISO-3166-1 alpha-2; non-2xx with no data if unknown. Registered via `POST /callback-config` (upsert, single endpoint).
 

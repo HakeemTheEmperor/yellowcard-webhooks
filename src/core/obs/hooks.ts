@@ -24,7 +24,11 @@ export type MetricName =
   | "event.deduped"
   | "event.retried"
   | "event.dead_lettered"
-  | "event.handler_ms";
+  | "event.handler_ms"
+  | "reconcile.run"
+  | "reconcile.failed"
+  | "reconcile.scanned"
+  | "reconcile.gap_recovered";
 
 export type MetricTags = Readonly<Record<string, string>>;
 

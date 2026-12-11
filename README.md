@@ -4,7 +4,7 @@ A reliability toolkit for receiving and reconciling Yellow Card webhooks in Type
 
 > **Unofficial.** This is a community project. It is not affiliated with, endorsed by or supported by Yellow Card.
 
-**Status:** pre-release (milestone M2 of [the PRD](docs/prd.md)). Done so far: signature verification, the `YcHmacV1` request signer, event types, the fast-ack receiver, and the exactly-once worker with in-memory stores. Still to come: the reconciler, framework adapters, the Postgres store and the travel-rule callback. A full quickstart arrives with M6.
+**Status:** pre-release (milestone M3 of [the PRD](docs/prd.md)). Done so far: signature verification, the `YcHmacV1` request signer, event types, the fast-ack receiver, the exactly-once worker with in-memory stores, a signed API client, and the reconciler. Still to come: framework adapters, the Postgres store and the travel-rule callback. A full quickstart arrives with M6.
 
 Requires Node 22.12+. No runtime dependencies. Uses WebCrypto, so the core also runs on edge runtimes.
 
@@ -37,6 +37,31 @@ res.status(result.status).end();
 ```
 
 Events for the same transaction can arrive out of order. Treat status as monotonic: ignore `processing` once you've applied `complete` or `failed`.
+
+## Recover missed webhooks
+
+Yellow Card sends each webhook once, with no retry. The reconciler regularly lists recent custody transactions. Any transaction in a final status (`complete` or `failed`) that you haven't processed is fed through the same worker, so a recovered event still runs your handler exactly once.
+
+```ts
+import { Reconciler, YellowCardClient } from "yellowcard-webhook-kit";
+
+const client = new YellowCardClient({
+  apiKeyId: process.env.YC_API_KEY_ID!,
+  secret: process.env.YC_SECRET!,
+  // baseUrl defaults to the sandbox; use PRODUCTION_BASE_URL in production
+});
+const reconciler = new Reconciler({
+  transactions: client,
+  idempotency,                                   // the same stores the Processor uses
+  queue,
+  onEnqueued: () => processor.notify(),
+});
+reconciler.start();                              // every 15 min, scanning the last 3 days
+```
+
+Pass `fetchAuthoritative: true, transactions: client` to the `Processor` to give your handler the latest Get Transaction record as `context.record`.
+
+The reconciler covers custody transactions only, because Yellow Card's Get Transactions endpoint doesn't list fiat sends and receives.
 
 ## Verify a webhook directly
 

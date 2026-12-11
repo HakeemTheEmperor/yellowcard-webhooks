@@ -94,3 +94,33 @@ export {
 
 // In-memory stores (dev/tests; not durable)
 export { type DeadLetter, type MemoryStoreOptions, MemoryEventQueue, MemoryIdempotencyStore } from "./core/store/memory.js";
+export { UnsupportedLookupError } from "./core/process/transactions.js";
+
+// FR-5/FR-6: Yellow Card API client (YcHmacV1-signed)
+export {
+  PRODUCTION_BASE_URL,
+  SANDBOX_BASE_URL,
+  type YellowCardClientOptions,
+  YellowCardClient,
+  parseRetryAfter,
+} from "./core/api/client.js";
+export { YellowCardApiError } from "./core/api/errors.js";
+export type {
+  CustodyTransaction,
+  FiatTransaction,
+  ListTransactionsParams,
+  Pagination,
+  ReconReport,
+  ReconReportParams,
+  TransactionsPage,
+} from "./core/api/types.js";
+
+// FR-6: reconciler
+export {
+  type CustodyTransactionSource,
+  type ReconcileFilters,
+  type ReconcileResult,
+  type ReconcilerOptions,
+  type RecoveredEvent,
+  Reconciler,
+} from "./core/reconcile/reconciler.js";
