@@ -8,6 +8,7 @@ import {
   Processor,
   type ProcessorOptions,
   type TransactionsClient,
+  UnsupportedLookupError,
   WebhookReceiver,
   type YcWebhookEvent,
   eventKey,
@@ -209,7 +210,12 @@ describe("Processor", () => {
       const { processor, deliver, calls } = setup({ fetchAuthoritative: true, transactions: { getTransaction } });
       await deliver(custodyEvent("complete"));
       await processor.drain();
-      expect(getTransaction).toHaveBeenCalledWith({ id: "b3f1c0e2-7d4a-4f1b-9a2e-5c8d1f0e7a44", sequenceId: "partner-ref-001", kind: "custody" });
+      expect(getTransaction).toHaveBeenCalledWith({
+        id: "b3f1c0e2-7d4a-4f1b-9a2e-5c8d1f0e7a44",
+        sequenceId: "partner-ref-001",
+        kind: "custody",
+        family: "CUSTODY",
+      });
       expect(calls[0]?.context.record).toMatchObject({ transactionHash: "0xabc" });
     });
 
@@ -228,6 +234,15 @@ describe("Processor", () => {
       }
       expect(getTransaction).toHaveBeenCalledTimes(3);
       expect(handler).toHaveBeenCalledTimes(1);
+    });
+
+    it("handles the event without a record when no endpoint serves it", async () => {
+      const getTransaction = vi.fn<TransactionsClient["getTransaction"]>(() => Promise.reject(new UnsupportedLookupError("no endpoint")));
+      const { processor, deliver, calls } = setup({ fetchAuthoritative: true, transactions: { getTransaction } });
+      await deliver({ ...fiatPayload, event: "CONVERT.COMPLETE", status: "complete" });
+      expect(await processor.drain()).toMatchObject({ processed: 1 });
+      expect(getTransaction).toHaveBeenCalledWith(expect.objectContaining({ kind: "fiat", family: "CONVERT" }));
+      expect(calls[0]?.context.record).toBeUndefined();
     });
 
     it("does not fetch when the option is off, even with a client", async () => {

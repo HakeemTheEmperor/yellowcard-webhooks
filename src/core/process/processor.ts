@@ -2,7 +2,7 @@ import { type YcWebhookEvent, parseWebhookPayload } from "../events/payloads.js"
 import { type LogFields, type LogLevel, type Logger, type MetricName, type Metrics, noopLogger, noopMetrics, safely } from "../obs/hooks.js";
 import type { EventQueue, EventSource, Lease } from "../receive/queue.js";
 import type { IdempotencyStore } from "./idempotency.js";
-import type { TransactionsClient, YcTransaction } from "./transactions.js";
+import { type TransactionsClient, UnsupportedLookupError, type YcTransaction } from "./transactions.js";
 
 export interface HandlerContext {
   /** The event key, `eventKey(id, status)` (D6). */
@@ -220,10 +220,7 @@ export class Processor {
 
       let record: YcTransaction | undefined;
       if (this.#transactions) {
-        const sequenceId = stringOrNull(queued.payload.sequenceId);
-        const found = await this.#transactions.getTransaction({ id: queued.id, sequenceId, kind: parsed.value.kind });
-        if (!found) throw new TransactionNotFoundError(queued.id);
-        record = found;
+        record = await this.#fetchRecord(this.#transactions, queued.id, queued.payload.sequenceId, parsed.value, fields);
       }
 
       const started = Date.now();
@@ -250,6 +247,25 @@ export class Processor {
       return "processed";
     } catch (error) {
       return this.#retryOrDeadLetter(lease, error, fields);
+    }
+  }
+
+  async #fetchRecord(
+    client: TransactionsClient,
+    id: string,
+    sequenceId: unknown,
+    event: YcWebhookEvent,
+    fields: LogFields,
+  ): Promise<YcTransaction | undefined> {
+    const family = event.name.kind === "known" ? event.name.family : null;
+    try {
+      const found = await client.getTransaction({ id, sequenceId: stringOrNull(sequenceId), kind: event.kind, family });
+      if (!found) throw new TransactionNotFoundError(id);
+      return found;
+    } catch (error) {
+      if (!(error instanceof UnsupportedLookupError)) throw error;
+      this.#log("warn", "No endpoint serves this event's record; handling it without one.", fields);
+      return undefined;
     }
   }
 

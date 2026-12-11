@@ -15,8 +15,8 @@ export interface YcFiatWebhookPayload {
   readonly id: string;
   /** Lowercase status, e.g. `complete`, `failed`. */
   readonly status: string;
-  /** API key id whose secret signed the webhook. */
-  readonly apiKey: string;
+  /** API key id whose secret signed the webhook. Absent on events the reconciler recovered. */
+  readonly apiKey?: string | null;
   readonly event: string;
   /** Your own reference. Used for correlation only (D5). */
   readonly sequenceId?: string | null;
@@ -31,7 +31,8 @@ export interface YcFiatWebhookPayload {
 export interface YcCustodyWebhookPayload {
   readonly id: string;
   readonly status: CustodyStatus;
-  readonly apiKey: string;
+  /** API key id whose secret signed the webhook. Absent on events the reconciler recovered. */
+  readonly apiKey?: string | null;
   readonly event: string;
   readonly type: "send" | "receive";
   readonly amount: number;
@@ -82,9 +83,9 @@ export interface PayloadError extends YcError<PayloadErrorCode> {
 type FieldType = "string" | "number" | "object";
 type FieldSpec = Readonly<Record<string, FieldType>>;
 
-const CORE_REQUIRED: FieldSpec = { id: "string", status: "string", event: "string", apiKey: "string" };
+const CORE_REQUIRED: FieldSpec = { id: "string", status: "string", event: "string" };
 
-const FIAT_OPTIONAL: FieldSpec = { sequenceId: "string", errorCode: "string", sessionId: "string", executedAt: "string" };
+const FIAT_OPTIONAL: FieldSpec = { apiKey: "string", sequenceId: "string", errorCode: "string", sessionId: "string", executedAt: "string" };
 
 const CUSTODY_REQUIRED: FieldSpec = {
   ...CORE_REQUIRED,
@@ -98,6 +99,7 @@ const CUSTODY_REQUIRED: FieldSpec = {
 };
 
 const CUSTODY_OPTIONAL: FieldSpec = {
+  apiKey: "string",
   sequenceId: "string",
   partnerId: "string",
   endUserId: "string",
