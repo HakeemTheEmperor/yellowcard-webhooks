@@ -3,7 +3,7 @@
 A reliability toolkit for receiving and reconciling Yellow Card webhooks in TypeScript.
 
 - **Status:** draft v1.1, ready to build.
-- **v1.1 changes (11 Dec 2026):** dedupe/queue key is now the **event key** `(id, status)`, not `id` alone (D6); reconciler diffs on terminal status, not mere presence (FR-6); runtime raised to Node 20+ (D7); pre-verification parsing constrained (FR-1); D5 narrowed to correlation only.
+- **v1.1 changes (11 Dec 2026):** dedupe/queue key is now the **event key** `(id, status)`, not `id` alone (D6); reconciler diffs on terminal status, not mere presence (FR-6); runtime raised to Node 22+ (D7); pre-verification parsing constrained (FR-1); D5 narrowed to correlation only.
 - **Doc basis:** verified against Yellow Card's live developer docs (`docs.yellowcard.engineering`) on 10 Dec 2026. Verified facts are in Appendix A; requirements reference them.
 - **Note:** unofficial, community project. Must not use Yellow Card's name or logo as branding; README carries a disclaimer.
 
@@ -125,7 +125,7 @@ Sign outbound API calls (needed by FR-5, FR-6).
 - Emit `X-YC-Timestamp` (ISO-8601, intended within ±5 min of server time) and `Authorization: YcHmacV1 <apiKeyId>:<signature>`.
 - `signature = base64(HMAC-SHA256(secret, message))` where `message = timestamp + path + method` and, for `POST`/`PUT` with a body, `+ base64(sha256(rawBody))`.
 - Path includes the `/business` prefix; query string excluded; base64 (not base64url).
-- **AC:** the signer reproduces the documented worked example byte-for-byte and authenticates a real sandbox Get Transactions call.
+- **AC:** the signer matches test vectors computed independently (node:crypto) from the documented construction and authenticates a real sandbox Get Transactions call. Yellow Card publishes no worked example with real values (see A2), so the sandbox call is the definitive check.
 
 ### FR-9 — Typed models & event-name normalization
 
@@ -146,7 +146,7 @@ Sign outbound API calls (needed by FR-5, FR-6).
 
 ## 6. Technical requirements & constraints
 
-- **Language/runtime:** TypeScript (strict), Node 20+ (built-in `fetch`, global WebCrypto for HMAC). Node 18 reached end-of-life in April 2025 and is not supported (D7).
+- **Language/runtime:** TypeScript (strict), Node 22.12+ (built-in `fetch`, global WebCrypto for HMAC). Node 18 and Node 20 are end-of-life (April 2025 and April 2026) and are not supported (D7).
 - **Packaging:** dual ESM + CJS; typed exports; tree-shakeable; ideally zero runtime dependencies (optional peer validation lib allowed).
 - **Testing:** Vitest. Lint + typecheck in CI (GitHub Actions).
 - **Config:** all network/timing values (poll interval, visibility timeout, IP allowlist, base URL) injectable; sandbox base `https://sandbox.api.yellowcard.io`.
@@ -280,7 +280,7 @@ These five were open; they are now decided so the build can proceed without rewo
 - **D4 — Handler input.** The handler always receives the **normalized event**; it additionally receives the **authoritative Get Transaction record** when `fetchAuthoritative` is enabled. (FR-5, §8)
 - **D5 — Correlation key (amended v1.1).** Correlate to the integrator's own records on **`sequenceId`**, falling back to **`id`** when `sequenceId` is absent. This is for **correlation only**; `sequenceId` is integrator-supplied, not guaranteed unique per event, and is never used for dedupe or the reconciler gap check (those use the event key, D6).
 - **D6 — Event key (added v1.1).** Queue entries, the idempotency ledger and the reconciler gap check all key on **`(id, status)`**. Rationale: a custody send emits several webhooks (CREATED→PROCESSING→COMPLETE|FAILED), each carrying the same transaction record; keying on `id` alone would process the first and discard the terminal one as a duplicate. `status` is used rather than `event` because event names change across the legacy→v2 migration while `status` values do not. Pending byte-level confirmation (R6).
-- **D7 — Runtime (added v1.1).** Node **20+**. Node 18 is end-of-life (April 2025).
+- **D7 — Runtime (added v1.1, corrected during M1).** Node **22.12+**. Node 18 (EOL April 2025) and Node 20 (EOL April 2026) are unsupported; current Vitest and tsup also require Node 22+.
 - **Trivial defaults:** npm name `yellowcard-webhook-kit` (a scoped `@owner/...` name is an acceptable substitute); MIT; README carries the unofficial disclaimer.
 
 ### Owner-confirmed prerequisite (not a design decision)
@@ -293,7 +293,7 @@ Sources (append `.md` to any page for markdown; index at `/llms.txt`): `/docs/we
 
 **A1. Inbound webhook signature.** Header `X-YC-Signature` = base64 HMAC-SHA256 over the raw request body, keyed by the secret of the API key the original request used. The `apiKey` id is in the payload → use it to pick the secret. No timestamp header on inbound webhooks; defense is signature + static-IP allowlist + dedupe on `id`.
 
-**A2. Outbound REST auth — `YcHmacV1`.** `X-YC-Timestamp` (ISO-8601, within ±5 min of server) + `Authorization: YcHmacV1 <apiKeyId>:<signature>`. `signature = base64 HMAC-SHA256` over `timestamp + path + method` (+ `base64(sha256(rawBody))` for POST/PUT). Path includes `/business`; exclude query string; base64, not base64url.
+**A2. Outbound REST auth — `YcHmacV1`.** `X-YC-Timestamp` (ISO-8601, within ±5 min of server) + `Authorization: YcHmacV1 <apiKeyId>:<signature>`. `signature = base64 HMAC-SHA256` over `timestamp + path + method` (+ `base64(sha256(rawBody))` for POST/PUT). Path includes `/business`; exclude query string; base64, not base64url. No delimiters between parts. The docs give no worked example with real key/secret/expected signature, only an illustrative message string (`2022-01-11T15:48:37.424Z/paymentPOST…`, without the `/business` prefix). They also do not say how a POST/PUT with no body is signed.
 
 **A3. Delivery semantics.** Webhooks are delivered **once, with no retry and no dead-letter path**. Guidance: treat as a trigger and reconcile against Get Transactions.
 
