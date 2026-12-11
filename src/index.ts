@@ -55,3 +55,42 @@ export {
   type YcWebhookEvent,
   parseWebhookPayload,
 } from "./core/events/payloads.js";
+
+// FR-10: logging and metrics hooks
+export {
+  type LogFields,
+  type LogLevel,
+  type Logger,
+  type MetricName,
+  type MetricTags,
+  type Metrics,
+  noopLogger,
+  noopMetrics,
+} from "./core/obs/hooks.js";
+export type { HeadersInput } from "./core/internal/headers.js";
+
+// FR-2/FR-3: fast-ack receiver and queue
+export type { EventQueue, EventSource, Lease, LeaseOptions, NewQueuedEvent, QueuedEvent } from "./core/receive/queue.js";
+export {
+  type IncomingWebhook,
+  type ReceiveErrorCode,
+  type ReceiveRejectCode,
+  type ReceiveResult,
+  type WebhookReceiverOptions,
+  WebhookReceiver,
+} from "./core/receive/receiver.js";
+
+// FR-4/FR-5: worker, idempotency, authoritative fetch
+export type { IdempotencyStore, ProcessedRecord } from "./core/process/idempotency.js";
+export type { TransactionLookup, TransactionsClient, YcTransaction } from "./core/process/transactions.js";
+export {
+  type BatchResult,
+  type EventHandler,
+  type HandlerContext,
+  type ProcessorOptions,
+  Processor,
+  TransactionNotFoundError,
+} from "./core/process/processor.js";
+
+// In-memory stores (dev/tests; not durable)
+export { type DeadLetter, type MemoryStoreOptions, MemoryEventQueue, MemoryIdempotencyStore } from "./core/store/memory.js";

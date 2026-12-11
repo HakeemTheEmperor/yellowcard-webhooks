@@ -4,11 +4,41 @@ A reliability toolkit for receiving and reconciling Yellow Card webhooks in Type
 
 > **Unofficial.** This is a community project. It is not affiliated with, endorsed by or supported by Yellow Card.
 
-**Status:** pre-release (milestone M1 of [the PRD](docs/prd.md)). The pure core is done: signature verification, the `YcHmacV1` request signer, event types and the legacy→v2 normalizer. The receiver, worker, reconciler, adapters and travel-rule callback come next. A full quickstart arrives with M6.
+**Status:** pre-release (milestone M2 of [the PRD](docs/prd.md)). Done so far: signature verification, the `YcHmacV1` request signer, event types, the fast-ack receiver, and the exactly-once worker with in-memory stores. Still to come: the reconciler, framework adapters, the Postgres store and the travel-rule callback. A full quickstart arrives with M6.
 
 Requires Node 22.12+. No runtime dependencies. Uses WebCrypto, so the core also runs on edge runtimes.
 
-## Verify a webhook
+## Receive and process webhooks
+
+The receiver verifies each webhook, stores it and returns 200 right away. A worker then runs your handler once per event key `(id, status)`.
+
+```ts
+import { MemoryEventQueue, MemoryIdempotencyStore, Processor, WebhookReceiver } from "yellowcard-webhook-kit";
+
+const queue = new MemoryEventQueue();             // dev only: swap for a durable store in production
+const processor = new Processor({
+  queue,
+  idempotency: new MemoryIdempotencyStore(),
+  handler: async (event, { attempt, source }) => {
+    // Must be idempotent. Throw to retry with backoff.
+    if (event.kind === "custody" && event.payload.status === "complete") { /* credit the user */ }
+  },
+});
+const receiver = new WebhookReceiver({
+  secrets: { [process.env.YC_API_KEY_ID!]: process.env.YC_SECRET! },
+  queue,
+  onEnqueued: () => processor.notify(),
+});
+processor.start();
+
+// In your HTTP route, with the raw body:
+const result = await receiver.handle({ rawBody, headers, remoteAddress });
+res.status(result.status).end();
+```
+
+Events for the same transaction can arrive out of order. Treat status as monotonic: ignore `processing` once you've applied `complete` or `failed`.
+
+## Verify a webhook directly
 
 Pass the **raw** request body. A parsed and re-serialized object will not verify.
 
